@@ -106,6 +106,7 @@ class DiveService : AccessibilityService() {
         stopTask()
         handsFree = false
         stopListening()
+        resetRecognizer()
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         hideBubble()
         removeOverlay()
@@ -147,7 +148,9 @@ class DiveService : AccessibilityService() {
     private var bubble: TextView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var bubbleState = BubbleState.IDLE
-    private var recognizer: SpeechRecognizer? = null
+    private var recognizer: SpeechRecognizer? = null   // created once and reused
+    @Volatile private var listening = false
+    private var directRetried = false
 
     fun showBubble() = main.post {
         if (bubble != null) return@post
@@ -290,9 +293,9 @@ class DiveService : AccessibilityService() {
     }
 
     private fun resumeHandsFree() {
-        if (!handsFree || !screenOn || isRunning || recognizer != null) return
+        if (!handsFree || !screenOn || isRunning || listening) return
         main.postDelayed({
-            if (handsFree && screenOn && !isRunning && recognizer == null) startListening(direct = false)
+            if (handsFree && screenOn && !isRunning && !listening) startListening(direct = false)
         }, 250)
     }
 
@@ -334,8 +337,9 @@ class DiveService : AccessibilityService() {
         }
         stopListening()
         directMode = direct
-        val r = SpeechRecognizer.createSpeechRecognizer(this)
-        recognizer = r
+        if (direct) directRetried = false
+        val r = recognizer ?: makeRecognizer().also { recognizer = it }
+        listening = true
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
@@ -372,12 +376,22 @@ class DiveService : AccessibilityService() {
             override fun onError(error: Int) {
                 val wasDirect = directMode
                 stopListening()
+                // The speech service dropped us (11), got confused (5) or is busy (8):
+                // throw this listener away and build a fresh one
+                val broken = error == 11 || error == SpeechRecognizer.ERROR_CLIENT ||
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                if (broken) resetRecognizer()
+                if (wasDirect && broken && !directRetried) {
+                    directRetried = true
+                    main.postDelayed({ startListening(direct = true); directRetried = true }, 600)
+                    return
+                }
                 if (!wasDirect) {
                     // Background listening: quietly start again
                     val wait = when (error) {
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> return
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                        SpeechRecognizer.ERROR_CLIENT -> 100L
+                        SpeechRecognizer.ERROR_CLIENT, 11 -> 800L
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1500L
                         else -> 4000L // network etc.
                     }
@@ -391,6 +405,8 @@ class DiveService : AccessibilityService() {
                         flash(BubbleState.ERROR, "Allow the microphone for PhoneDive")
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                         flash(BubbleState.ERROR, "Voice input needs internet")
+                    11 -> flash(BubbleState.ERROR, "Speech service disconnected. Tap the mic again; " +
+                        "if it keeps happening, update the Google app and set it as voice input.")
                     else -> flash(BubbleState.ERROR, "Voice input error $error")
                 }
                 resumeHandsFree()
@@ -406,6 +422,7 @@ class DiveService : AccessibilityService() {
             r.startListening(intent)
         } catch (e: Exception) {
             stopListening()
+            resetRecognizer()
             if (direct) flash(BubbleState.ERROR, "Couldn't start voice input")
         }
     }
@@ -415,15 +432,33 @@ class DiveService : AccessibilityService() {
         return if (!c.isNullOrEmpty() && wake.find(text)?.range?.first == 0) c else text
     }
 
+    /** Stops listening but keeps the listener for next time (recreating it each time breaks MIUI). */
     private fun stopListening() {
-        recognizer?.let {
-            try { it.cancel() } catch (_: Exception) {}
-            try { it.destroy() } catch (_: Exception) {}
+        if (listening) {
+            try { recognizer?.cancel() } catch (_: Exception) {}
         }
-        recognizer = null
+        listening = false
         directMode = false
         bubble?.scaleX = 1f
         bubble?.scaleY = 1f
+    }
+
+    private fun resetRecognizer() {
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
+    }
+
+    /** Prefers Google's speech service (MIUI's own one often disconnects). */
+    private fun makeRecognizer(): SpeechRecognizer {
+        val google = android.content.ComponentName(
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.voicesearch.serviceapi.GoogleRecognitionService"
+        )
+        val hasGoogle = try {
+            packageManager.getServiceInfo(google, 0); true
+        } catch (_: Exception) { false }
+        return if (hasGoogle) SpeechRecognizer.createSpeechRecognizer(this, google)
+        else SpeechRecognizer.createSpeechRecognizer(this)
     }
 
     // ---------------- Shortcuts the AI can use ----------------
