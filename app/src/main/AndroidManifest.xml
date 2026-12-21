@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The floating mic listens quietly (no voice popup) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Lets PhoneDive see installed apps so it can open them by name -->
     <queries>
@@ -11,7 +13,7 @@
         </intent>
         <!-- Lets PhoneDive find the phone's voice popup -->
         <intent>
-            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 
@@ -32,15 +34,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- Invisible screen that shows the voice popup for the floating mic button -->
-        <activity
-            android:name=".VoiceActivity"
-            android:exported="false"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar"
-            android:taskAffinity="com.phonedive.app.voice"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTask" />
 
         <service
             android:name=".DiveService"

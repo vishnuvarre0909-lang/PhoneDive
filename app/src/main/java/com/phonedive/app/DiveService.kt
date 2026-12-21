@@ -5,7 +5,9 @@ import android.accessibilityservice.AccessibilityService.GestureResultCallback
 import android.accessibilityservice.AccessibilityService.ScreenshotResult
 import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.accessibilityservice.GestureDescription
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
@@ -15,6 +17,9 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -74,6 +79,7 @@ class DiveService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopTask()
+        stopListening()
         hideBubble()
         removeOverlay()
         instance = null
@@ -93,13 +99,8 @@ class DiveService : AccessibilityService() {
         agent?.cancel()
         val a = DiveAgent(this, task)
         agent = a
-        main.post {
-            showOverlay()
-            allowBtn?.visibility = View.GONE
-            stopBtn?.text = "Stop"
-            statusText?.text = "Starting: $task"
-            setBubbleState(BubbleState.RUNNING)
-        }
+        Prefs.set(this, Prefs.KEY_LAST, "▶ $task")
+        main.post { setBubbleState(BubbleState.RUNNING) }
         a.start()
     }
 
@@ -113,11 +114,12 @@ class DiveService : AccessibilityService() {
     // Tap = speak a task (starts right away). Tap while running = stop.
     // Drag = move it. Long-press = open the PhoneDive app.
 
-    private enum class BubbleState { IDLE, LISTENING, RUNNING }
+    private enum class BubbleState { IDLE, LISTENING, RUNNING, DONE, ERROR }
 
     private var bubble: TextView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var bubbleState = BubbleState.IDLE
+    private var recognizer: SpeechRecognizer? = null
 
     fun showBubble() = main.post {
         if (bubble != null) return@post
@@ -162,6 +164,8 @@ class DiveService : AccessibilityService() {
             BubbleState.IDLE -> "#FF2563EB" to "🎤"
             BubbleState.LISTENING -> "#FFDC2626" to "👂"
             BubbleState.RUNNING -> "#FFEA580C" to "⏹"
+            BubbleState.DONE -> "#FF16A34A" to "✓"
+            BubbleState.ERROR -> "#FF7F1D1D" to "⚠"
         }
         b.text = icon
         b.background = GradientDrawable().apply {
@@ -235,50 +239,94 @@ class DiveService : AccessibilityService() {
 
     private fun onBubbleTap() {
         when (bubbleState) {
-            BubbleState.RUNNING -> {
-                if (isRunning) {
-                    stopTask()
-                    setStatus("Stopping…")
-                } else {
-                    setBubbleState(BubbleState.IDLE)
+            BubbleState.RUNNING -> if (isRunning) stopTask() else setBubbleState(BubbleState.IDLE)
+            BubbleState.LISTENING -> {
+                stopListening()
+                setBubbleState(BubbleState.IDLE)
+            }
+            else -> startListening()
+        }
+    }
+
+    /** Listens quietly in the background: no voice popup, the bubble turns red while listening. */
+    private fun startListening() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            // One-time: the app asks for the microphone, then the bubble works silently
+            flash(BubbleState.ERROR, "Allow the microphone for PhoneDive")
+            openPhoneDive()
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            flash(BubbleState.ERROR, "Voice input isn't available. Turn on Google voice typing.")
+            return
+        }
+        stopListening()
+        val r = SpeechRecognizer.createSpeechRecognizer(this)
+        recognizer = r
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {
+                // Bubble pulses with your voice
+                val scale = 1f + (rmsdB.coerceIn(0f, 10f) / 40f)
+                bubble?.scaleX = scale
+                bubble?.scaleY = scale
+            }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+
+            override fun onResults(results: Bundle?) {
+                val said = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim()
+                stopListening()
+                if (said.isNullOrBlank()) setBubbleState(BubbleState.IDLE)
+                else startTask(said) // runs immediately
+            }
+
+            override fun onError(error: Int) {
+                stopListening()
+                when (error) {
+                    // Nothing said: just go back to waiting
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                    SpeechRecognizer.ERROR_CLIENT -> setBubbleState(BubbleState.IDLE)
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        flash(BubbleState.ERROR, "Allow the microphone for PhoneDive")
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                        flash(BubbleState.ERROR, "Voice input needs internet")
+                    else -> flash(BubbleState.ERROR, "Voice input error $error")
                 }
             }
-            BubbleState.LISTENING -> {
-                setBubbleState(BubbleState.IDLE)
-                hideOverlay()
-            }
-            BubbleState.IDLE -> startListening()
-        }
-    }
-
-    /** Opens the phone's voice popup (works on every phone, no mic permission needed). */
-    private fun startListening() {
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
         setBubbleState(BubbleState.LISTENING)
-        val i = Intent(this, VoiceActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         try {
-            startActivity(i)
-        } catch (_: Exception) {
-            setBubbleState(BubbleState.IDLE)
-            setStatus("Couldn't open voice input.")
+            r.startListening(intent)
+        } catch (e: Exception) {
+            stopListening()
+            flash(BubbleState.ERROR, "Couldn't start voice input")
         }
     }
 
-    /** Called by VoiceActivity with what the user said (null = cancelled / nothing heard). */
-    fun onVoiceResult(said: String?) = main.post {
-        if (said.isNullOrBlank()) {
-            setBubbleState(BubbleState.IDLE)
-            return@post
+    private fun stopListening() {
+        recognizer?.let {
+            try { it.cancel() } catch (_: Exception) {}
+            try { it.destroy() } catch (_: Exception) {}
         }
-        setBubbleState(BubbleState.RUNNING)
-        // Short pause so the voice popup is gone before the first screenshot
-        main.postDelayed({ startTask(said) }, 600)
+        recognizer = null
+        bubble?.scaleX = 1f
+        bubble?.scaleY = 1f
     }
 
-    fun onVoiceUnavailable() = main.post {
-        setBubbleState(BubbleState.IDLE)
-        setStatus("Voice input isn't available. Install or turn on Google voice typing, " +
-            "or long-press the button to type a task in the app.")
+    /** Shows ✓ or ⚠ on the bubble for a moment, then goes back to the mic. Message is kept for the app. */
+    private fun flash(st: BubbleState, message: String) {
+        Prefs.set(this, Prefs.KEY_LAST, message)
+        setBubbleState(st)
+        main.postDelayed({ if (bubbleState == st) setBubbleState(BubbleState.IDLE) }, 1800)
     }
 
     // ---------------- Floating overlay ----------------
@@ -350,25 +398,13 @@ class DiveService : AccessibilityService() {
     private fun hideOverlay() { overlay?.visibility = View.GONE }
 
     private fun onStopPressed() {
-        if (bubbleState == BubbleState.LISTENING) {
-            setBubbleState(BubbleState.IDLE)
-            hideOverlay()
-            return
-        }
         if (confirmLatch != null) answerConfirm(false)
-        val a = agent
-        if (a != null && a.isAlive) {
-            a.cancel()
-            statusText?.text = "Stopping…"
-        } else {
-            hideOverlay()
-        }
+        agent?.cancel()
+        hideOverlay()
     }
 
-    fun setStatus(text: String) = main.post {
-        showOverlay()
-        statusText?.text = text
-    }
+    /** Progress is shown only by the bubble's colour; no text box pops up. */
+    fun setStatus(text: String) {}
 
     fun finish(text: String) {
         // Ignore the last words of an older task that was replaced by a new one
@@ -378,11 +414,12 @@ class DiveService : AccessibilityService() {
     }
 
     private fun finishOnMain(text: String) {
-        showOverlay()
-        allowBtn?.visibility = View.GONE
-        stopBtn?.text = "Close"
-        statusText?.text = text
-        setBubbleState(BubbleState.IDLE)
+        hideOverlay()
+        when {
+            text.startsWith("⏹") -> { Prefs.set(this, Prefs.KEY_LAST, text); setBubbleState(BubbleState.IDLE) }
+            text.startsWith("✅") -> flash(BubbleState.DONE, text)
+            else -> flash(BubbleState.ERROR, text)
+        }
     }
 
     private fun answerConfirm(ok: Boolean) {
@@ -407,7 +444,7 @@ class DiveService : AccessibilityService() {
             confirmAnswer = false
         }
         confirmLatch = null
-        main.post { allowBtn?.visibility = View.GONE }
+        main.post { allowBtn?.visibility = View.GONE; hideOverlay() }
         return confirmAnswer
     }
 

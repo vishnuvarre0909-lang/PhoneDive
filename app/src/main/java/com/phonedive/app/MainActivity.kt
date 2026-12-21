@@ -1,8 +1,10 @@
 package com.phonedive.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
 import android.provider.Settings
@@ -82,7 +84,8 @@ class MainActivity : Activity() {
         col.addView(TextView(this).apply {
             textSize = 14f
             text = "A round 🎤 button that stays on top of every app while PhoneDive is on in Accessibility.\n" +
-                "• Tap it and speak: the task starts right away.\n" +
+                "• Tap it and speak — no popups. It turns red 👂 while listening, orange ⏹ while working, " +
+                "green ✓ when done (⚠ if something went wrong; see the result at the top of this app).\n" +
                 "• Tap ⏹ while a task runs to stop it.\n" +
                 "• Drag to move it, long-press to open this app."
         })
@@ -135,11 +138,17 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        // The floating mic listens quietly, so it needs the microphone once
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 9)
+        }
     }
 
     private fun refreshStatus() {
         val on = DiveService.instance != null
-        statusView.text = if (on) "● Ready — accessibility is on" else "○ Accessibility is off — turn it on to start"
+        val last = Prefs.get(this, Prefs.KEY_LAST)
+        statusView.text = (if (on) "● Ready — accessibility is on" else "○ Accessibility is off — turn it on to start") +
+            if (last.isNotBlank()) "\nLast: $last" else ""
         enableBtn.visibility = if (on) View.GONE else View.VISIBLE
     }
 
