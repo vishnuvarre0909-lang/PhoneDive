@@ -16,6 +16,23 @@ object LlmClient {
         system: String,
         userText: String,
         imageJpegBase64: String?
+    ): String = try {
+        send(baseUrl, apiKey, model, system, userText, imageJpegBase64, noExtras = false)
+    } catch (e: BadRequest) {
+        // Some models reject the speed options: try once more without them
+        send(baseUrl, apiKey, model, system, userText, imageJpegBase64, noExtras = true)
+    }
+
+    private class BadRequest(msg: String) : IOException(msg)
+
+    private fun send(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        system: String,
+        userText: String,
+        imageJpegBase64: String?,
+        noExtras: Boolean
     ): String {
         val url = URL(baseUrl.trim().trimEnd('/') + "/chat/completions")
         val conn = url.openConnection() as HttpURLConnection
@@ -47,8 +64,12 @@ object LlmClient {
             .put("temperature", 0.2)
             .put("max_tokens", 700)
         // On OpenRouter, keep "thinking" short so each step is quick
-        if (baseUrl.contains("openrouter.ai")) {
+        if (baseUrl.contains("openrouter.ai") && !noExtras) {
             body.put("reasoning", JSONObject().put("effort", "low").put("exclude", true))
+        }
+        // On Groq, hide the model's thinking so only the JSON answer comes back
+        if (baseUrl.contains("groq.com") && !noExtras) {
+            body.put("reasoning_format", "hidden")
         }
 
         try {
@@ -56,6 +77,7 @@ object LlmClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code == 400 && !noExtras) throw BadRequest(text)
             if (code !in 200..299) throw IOException(friendlyError(code, text))
             val msg = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
             val c = msg.opt("content")

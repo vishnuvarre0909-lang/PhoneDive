@@ -86,6 +86,7 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
                 if (cancelled) break
                 svc.setStatus("Step $step · thinking…")
                 val raw = LlmClient.chat(url, key, model, system, userText, imageB64)
+                    .replace(Regex("(?s)<think>.*?</think>"), "") // drop any visible "thinking"
                 if (cancelled) break
 
                 val s = raw.indexOf('{')
