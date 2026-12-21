@@ -14,7 +14,7 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
 
     companion object {
         const val MAX_STEPS = 30
-        private const val IMAGE_WIDTH = 720
+        private const val IMAGE_WIDTH = 540
 
         // Taps on buttons like these always need the user's OK first
         private val RISKY = Regex(
@@ -49,10 +49,10 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
             for (step in 1..MAX_STEPS) {
                 if (cancelled) break
                 svc.setStatus("Step $step · looking at the screen…")
-                Thread.sleep(800) // let the last action finish animating
+                if (step > 1) Thread.sleep(450) // let the last action finish animating
 
-                svc.ghost(true)
-                Thread.sleep(150)
+                val hid = svc.ghost(true)
+                if (hid) Thread.sleep(120)
                 val shot = svc.capture()
                 val els = svc.readScreen()
                 svc.ghost(false)
@@ -105,18 +105,30 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
                     continue
                 }
 
-                val action = a.optString("action").lowercase().trim()
-                val thought = a.optString("thought").take(120)
-                svc.setStatus("Step $step · ${describe(a, els)}" + if (thought.isNotEmpty()) "\n$thought" else "")
+                // One reply can hold several actions: {"actions":[{...},{...}]}
+                val batch = ArrayList<JSONObject>()
+                val arr = a.optJSONArray("actions")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { batch.add(it) }
+                } else batch.add(a)
 
-                if (action == "done") {
-                    svc.finish("✅ " + a.optString("message", "Done."))
-                    return
+                var screenChanged = false
+                for ((i, act) in batch.withIndex()) {
+                    if (cancelled) break
+                    val action = act.optString("action").lowercase().trim()
+                    if (action == "done") {
+                        svc.finish("✅ " + act.optString("message", "Done."))
+                        return
+                    }
+                    // Element numbers belong to the old screen once it has changed
+                    if (screenChanged && elementOf(act, els) != null) break
+                    if (i > 0) Thread.sleep(300)
+                    val result = perform(action, act, els, scale)
+                    history.add("Step $step: ${describe(act, els)} → $result")
+                    if (history.size > 40) history.removeAt(0)
+                    if (action !in setOf("type", "enter", "wait")) screenChanged = true
+                    if (result.startsWith("No ") || result.contains("failed") || result.startsWith("User stopped")) break
                 }
-
-                val result = perform(action, a, els, scale)
-                history.add("Step $step: ${describe(a, els)} → $result")
-                if (history.size > 40) history.removeAt(0)
             }
 
             if (cancelled) svc.finish("⏹ Stopped.")
@@ -146,6 +158,9 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
             "enter" -> "Press enter"
             "scroll" -> "Scroll ${a.optString("direction", "down")}"
             "open_app" -> "Open ${a.optString("app")}"
+            "open_url" -> "Open ${a.optString("url").take(60)}"
+            "play_store_search" -> "Search Play Store for \"${a.optString("query")}\""
+            "settings" -> "Open settings ${a.optString("page")}"
             "back" -> "Go back"
             "home" -> "Go home"
             "recents" -> "Open recent apps"
@@ -215,6 +230,20 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
                 return if (ok) "ok" else "scroll failed"
             }
 
+            "open_url" -> {
+                val u = a.optString("url")
+                return if (svc.openUri(u)) "opened $u" else "Couldn't open $u"
+            }
+
+            "play_store_search" -> {
+                val q = android.net.Uri.encode(a.optString("query"))
+                return if (svc.openUri("market://search?q=$q&c=apps")) "searching Play Store" else "Play Store not available"
+            }
+
+            "settings" -> {
+                return if (svc.openSettings(a.optString("page"))) "opened settings" else "Couldn't open that settings page"
+            }
+
             "open_app" -> {
                 val name = a.optString("app")
                 return if (svc.openApp(name)) "opened $name" else "No app named \"$name\" found."
@@ -252,6 +281,11 @@ Each turn you get a screenshot and a numbered list of on-screen elements. Pick e
 
 Reply with a single JSON object and nothing else, e.g.
 {"thought":"short reason","action":"tap","element":4}
+Be FAST: use the shortest path. Use open_url / play_store_search / settings shortcuts instead of tapping
+through menus. You may chain actions on the same screen in one reply, e.g.
+{"thought":"search","actions":[{"action":"tap","element":3},{"action":"type","text":"cats"},{"action":"enter"}]}
+(after a tap the screen may change, so only type/enter/wait may follow it; actions that need an element
+number come first). If the task is already finished on screen, reply done immediately.
 
 Actions:
 - {"action":"tap","element":N}   or   {"action":"tap","x":X,"y":Y}  (screenshot pixels)
@@ -260,6 +294,9 @@ Actions:
 - {"action":"enter"}  press the keyboard's enter/search key
 - {"action":"scroll","direction":"down|up|left|right"}  add "element":N to scroll inside it; "down" reveals content further down
 - {"action":"open_app","app":"App name"}
+- {"action":"open_url","url":"https://…"}  opens a website, or any app link (youtube.com, wa.me, market://details?id=…)
+- {"action":"play_store_search","query":"..."}  opens Play Store search results directly
+- {"action":"settings","page":"main|wifi|bluetooth|display|sound|battery|apps|about|accessibility|location|notifications|storage|date|language"}
 - {"action":"back"} | {"action":"home"} | {"action":"recents"} | {"action":"notifications"}
 - {"action":"wait"}  wait 2 s for loading
 - {"action":"ask_user","message":"..."}  pause; the user taps Allow to continue or Stop to end

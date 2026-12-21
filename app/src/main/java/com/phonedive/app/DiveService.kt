@@ -6,7 +6,13 @@ import android.accessibilityservice.AccessibilityService.ScreenshotResult
 import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.accessibilityservice.GestureDescription
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import android.net.Uri
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -72,6 +78,25 @@ class DiveService : AccessibilityService() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         buildOverlay()
         if (Prefs.get(this, Prefs.KEY_BUBBLE, "1") == "1") showBubble()
+        val f = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, f, Context.RECEIVER_EXPORTED)
+            else registerReceiver(screenReceiver, f)
+        } catch (_: Exception) {}
+        setHandsFree(Prefs.get(this, Prefs.KEY_HANDS_FREE, "1") == "1")
+    }
+
+    // Hands-free listening pauses while the screen is off (saves battery)
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            when (i?.action) {
+                Intent.ACTION_SCREEN_OFF -> { screenOn = false; stopListening() }
+                Intent.ACTION_USER_PRESENT -> { screenOn = true; resumeHandsFree() } // unlocked
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -79,7 +104,9 @@ class DiveService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopTask()
+        handsFree = false
         stopListening()
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         hideBubble()
         removeOverlay()
         instance = null
@@ -99,6 +126,7 @@ class DiveService : AccessibilityService() {
         agent?.cancel()
         val a = DiveAgent(this, task)
         agent = a
+        main.post { stopListening() } // don't listen while working
         Prefs.set(this, Prefs.KEY_LAST, "▶ $task")
         main.post { setBubbleState(BubbleState.RUNNING) }
         a.start()
@@ -243,52 +271,120 @@ class DiveService : AccessibilityService() {
             BubbleState.LISTENING -> {
                 stopListening()
                 setBubbleState(BubbleState.IDLE)
+                resumeHandsFree()
             }
-            else -> startListening()
+            else -> startListening(direct = true)
         }
     }
 
-    /** Listens quietly in the background: no voice popup, the bubble turns red while listening. */
-    private fun startListening() {
+    // ---------------- Hands-free: say "Dive, open YouTube" ----------------
+
+    @Volatile private var handsFree = false
+    private var screenOn = true
+    private var directMode = false
+    private val wake = Regex("\\b(?:hey |ok |okay |hi )?(?:phone ?dive|dive|dyve)\\b[\\s,.:!-]*(.*)", RegexOption.IGNORE_CASE)
+
+    fun setHandsFree(on: Boolean) = main.post {
+        handsFree = on
+        if (on) resumeHandsFree() else if (!directMode) stopListening()
+    }
+
+    private fun resumeHandsFree() {
+        if (!handsFree || !screenOn || isRunning || recognizer != null) return
+        main.postDelayed({
+            if (handsFree && screenOn && !isRunning && recognizer == null) startListening(direct = false)
+        }, 250)
+    }
+
+    /** Returns the command after the wake word, "" if only the wake word was said, null if not said. */
+    private fun commandAfterWake(text: String): String? {
+        val m = wake.find(text) ?: return null
+        return m.groupValues[1].trim()
+    }
+
+    // Google's start/stop beeps: muted briefly, but only when no music/video is playing
+    private fun muteBeep() {
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        if (am.isMusicActive) return
+        try {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            main.postDelayed({
+                try { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+            }, 700)
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Listens quietly: no voice popup.
+     * direct = true: whatever you say next is the task (after a bubble tap or after "Dive").
+     * direct = false: hands-free background listening that waits for the word "Dive".
+     */
+    private fun startListening(direct: Boolean) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            // One-time: the app asks for the microphone, then the bubble works silently
-            flash(BubbleState.ERROR, "Allow the microphone for PhoneDive")
-            openPhoneDive()
+            if (direct) {
+                // One-time: the app asks for the microphone, then everything works silently
+                flash(BubbleState.ERROR, "Allow the microphone for PhoneDive")
+                openPhoneDive()
+            }
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            flash(BubbleState.ERROR, "Voice input isn't available. Turn on Google voice typing.")
+            if (direct) flash(BubbleState.ERROR, "Voice input isn't available. Turn on Google voice typing.")
             return
         }
         stopListening()
+        directMode = direct
         val r = SpeechRecognizer.createSpeechRecognizer(this)
         recognizer = r
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {
+                if (!directMode) return
                 // Bubble pulses with your voice
                 val scale = 1f + (rmsdB.coerceIn(0f, 10f) / 40f)
                 bubble?.scaleX = scale
                 bubble?.scaleY = scale
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() = muteBeep()
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onResults(results: Bundle?) {
                 val said = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()?.trim()
+                    ?.firstOrNull()?.trim().orEmpty()
+                val wasDirect = directMode
                 stopListening()
-                if (said.isNullOrBlank()) setBubbleState(BubbleState.IDLE)
-                else startTask(said) // runs immediately
+                if (wasDirect) {
+                    if (said.isBlank()) { setBubbleState(BubbleState.IDLE); resumeHandsFree() }
+                    else startTask(stripWake(said))
+                    return
+                }
+                val cmd = commandAfterWake(said)
+                when {
+                    cmd == null -> resumeHandsFree()                 // not for us: keep waiting
+                    cmd.isEmpty() -> startListening(direct = true)  // "Dive" alone: listen for the task
+                    else -> startTask(cmd)                           // "Dive, open YouTube"
+                }
             }
 
             override fun onError(error: Int) {
+                val wasDirect = directMode
                 stopListening()
+                if (!wasDirect) {
+                    // Background listening: quietly start again
+                    val wait = when (error) {
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> return
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                        SpeechRecognizer.ERROR_CLIENT -> 100L
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1500L
+                        else -> 4000L // network etc.
+                    }
+                    main.postDelayed({ resumeHandsFree() }, wait)
+                    return
+                }
                 when (error) {
-                    // Nothing said: just go back to waiting
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
                     SpeechRecognizer.ERROR_CLIENT -> setBubbleState(BubbleState.IDLE)
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
@@ -297,19 +393,26 @@ class DiveService : AccessibilityService() {
                         flash(BubbleState.ERROR, "Voice input needs internet")
                     else -> flash(BubbleState.ERROR, "Voice input error $error")
                 }
+                resumeHandsFree()
             }
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-        setBubbleState(BubbleState.LISTENING)
+        if (direct) setBubbleState(BubbleState.LISTENING)
+        muteBeep()
         try {
             r.startListening(intent)
         } catch (e: Exception) {
             stopListening()
-            flash(BubbleState.ERROR, "Couldn't start voice input")
+            if (direct) flash(BubbleState.ERROR, "Couldn't start voice input")
         }
+    }
+
+    private fun stripWake(text: String): String {
+        val c = commandAfterWake(text)
+        return if (!c.isNullOrEmpty() && wake.find(text)?.range?.first == 0) c else text
     }
 
     private fun stopListening() {
@@ -318,8 +421,46 @@ class DiveService : AccessibilityService() {
             try { it.destroy() } catch (_: Exception) {}
         }
         recognizer = null
+        directMode = false
         bubble?.scaleX = 1f
         bubble?.scaleY = 1f
+    }
+
+    // ---------------- Shortcuts the AI can use ----------------
+
+    fun openUri(u: String): Boolean {
+        if (u.isBlank()) return false
+        val fixed = if (!u.contains("://") && !u.startsWith("market:") && !u.startsWith("tel:")) "https://$u" else u
+        if (fixed.startsWith("tel:")) return false // calls go through the dialer with the user's OK
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) { false }
+    }
+
+    fun openSettings(page: String): Boolean {
+        val action = when (page.lowercase().trim()) {
+            "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "display", "brightness" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound", "volume" -> Settings.ACTION_SOUND_SETTINGS
+            "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY
+            "apps" -> Settings.ACTION_APPLICATION_SETTINGS
+            "about", "about phone" -> Settings.ACTION_DEVICE_INFO_SETTINGS
+            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "notifications" -> Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS
+            "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+            "date", "time" -> Settings.ACTION_DATE_SETTINGS
+            "language" -> Settings.ACTION_LOCALE_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+        return try {
+            startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }
+            catch (_: Exception) { false }
+        }
     }
 
     /** Shows ✓ or ⚠ on the bubble for a moment, then goes back to the mic. Message is kept for the app. */
@@ -415,6 +556,7 @@ class DiveService : AccessibilityService() {
 
     private fun finishOnMain(text: String) {
         hideOverlay()
+        main.postDelayed({ resumeHandsFree() }, 800)
         when {
             text.startsWith("⏹") -> { Prefs.set(this, Prefs.KEY_LAST, text); setBubbleState(BubbleState.IDLE) }
             text.startsWith("✅") -> flash(BubbleState.DONE, text)
@@ -458,7 +600,15 @@ class DiveService : AccessibilityService() {
     }
 
     /** Makes the overlay invisible + untouchable so it isn't in screenshots or in the way of taps. */
-    fun ghost(on: Boolean) = runOnMainAndWait {
+    /** Returns true if something of PhoneDive's was on screen (so the caller can wait a moment). */
+    fun ghost(on: Boolean): Boolean {
+        val visible = bubble != null || overlay?.visibility == View.VISIBLE
+        if (!visible) return false
+        ghostNow(on)
+        return true
+    }
+
+    private fun ghostNow(on: Boolean) = runOnMainAndWait {
         bubble?.let { b ->
             val bp = bubbleParams
             b.alpha = if (on) 0f else 1f

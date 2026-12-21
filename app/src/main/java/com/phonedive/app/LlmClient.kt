@@ -21,7 +21,7 @@ object LlmClient {
         val conn = url.openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.connectTimeout = 30_000
-        conn.readTimeout = 120_000
+        conn.readTimeout = 60_000
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
         conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
@@ -46,6 +46,10 @@ object LlmClient {
             .put("messages", messages)
             .put("temperature", 0.2)
             .put("max_tokens", 700)
+        // On OpenRouter, keep "thinking" short so each step is quick
+        if (baseUrl.contains("openrouter.ai")) {
+            body.put("reasoning", JSONObject().put("effort", "low").put("exclude", true))
+        }
 
         try {
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }

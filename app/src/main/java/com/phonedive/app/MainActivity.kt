@@ -80,6 +80,24 @@ class MainActivity : Activity() {
             setOnClickListener { DiveService.instance?.stopTask(); toast("Stopping") }
         })
 
+        col.addView(section("Hands-free"))
+        col.addView(TextView(this).apply {
+            textSize = 14f
+            text = "Just say \"Dive\" and your task, e.g. \"Dive, open YouTube and search Ramayana\". " +
+                "Or say \"Dive\", pause, then the task. Works in any app while the screen is on and unlocked. " +
+                "Uses more battery and internet; Android shows its green mic dot while it listens."
+        })
+        col.addView(Switch(this).apply {
+            text = "Always listen for \"Dive\""
+            textSize = 16f
+            setPadding(0, dp(8), 0, dp(4))
+            isChecked = Prefs.get(this@MainActivity, Prefs.KEY_HANDS_FREE, "1") == "1"
+            setOnCheckedChangeListener { _, on ->
+                Prefs.set(this@MainActivity, Prefs.KEY_HANDS_FREE, if (on) "1" else "0")
+                DiveService.instance?.setHandsFree(on)
+            }
+        })
+
         col.addView(section("Floating mic button"))
         col.addView(TextView(this).apply {
             textSize = 14f
@@ -90,7 +108,7 @@ class MainActivity : Activity() {
                 "• Drag to move it, long-press to open this app."
         })
         col.addView(Switch(this).apply {
-            text = "Show floating mic button"
+            text = "Show floating mic button (turn off for no button at all)"
             textSize = 16f
             setPadding(0, dp(8), 0, dp(4))
             isChecked = Prefs.get(this@MainActivity, Prefs.KEY_BUBBLE, "1") == "1"

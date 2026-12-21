@@ -12,6 +12,7 @@ object Prefs {
     const val KEY_BUBBLE = "show_bubble"   // "1" = show the floating mic button
     const val KEY_BUBBLE_X = "bubble_x"
     const val KEY_BUBBLE_Y = "bubble_y"
+    const val KEY_HANDS_FREE = "hands_free" // "1" = always listening for "Dive …"
     const val KEY_LAST = "last_result"     // last task / result, shown in the app
 
     // Any OpenAI-compatible endpoint works. OpenRouter lets you pick many vision models.
