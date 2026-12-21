@@ -12,6 +12,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Switch
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -42,7 +43,7 @@ class MainActivity : Activity() {
         })
         col.addView(TextView(this).apply {
             text = "Say or type a task. PhoneDive looks at your screen and taps, types and scrolls for you. " +
-                "A floating Stop button is always there."
+                "Use the floating 🎤 button from any app."
             textSize = 15f
             setPadding(0, dp(6), 0, dp(14))
         })
@@ -77,6 +78,26 @@ class MainActivity : Activity() {
             setOnClickListener { DiveService.instance?.stopTask(); toast("Stopping") }
         })
 
+        col.addView(section("Floating mic button"))
+        col.addView(TextView(this).apply {
+            textSize = 14f
+            text = "A round 🎤 button that stays on top of every app while PhoneDive is on in Accessibility.\n" +
+                "• Tap it and speak: the task starts right away.\n" +
+                "• Tap ⏹ while a task runs to stop it.\n" +
+                "• Drag to move it, long-press to open this app."
+        })
+        col.addView(Switch(this).apply {
+            text = "Show floating mic button"
+            textSize = 16f
+            setPadding(0, dp(8), 0, dp(4))
+            isChecked = Prefs.get(this@MainActivity, Prefs.KEY_BUBBLE, "1") == "1"
+            setOnCheckedChangeListener { _, on ->
+                Prefs.set(this@MainActivity, Prefs.KEY_BUBBLE, if (on) "1" else "0")
+                val svc = DiveService.instance
+                if (on) svc?.showBubble() else svc?.hideBubble()
+            }
+        })
+
         col.addView(section("AI settings"))
         keyInput = EditText(this).apply {
             hint = "API key (e.g. OpenRouter sk-or-…)"
@@ -90,7 +111,7 @@ class MainActivity : Activity() {
         }
         modelInput = EditText(this).apply {
             hint = "Model (must support images)"
-            setText(Prefs.get(this@MainActivity, Prefs.KEY_MODEL, Prefs.DEF_MODEL))
+            setText(Prefs.model(this@MainActivity))
         }
         col.addView(label("API key")); col.addView(keyInput)
         col.addView(label("Server URL (any OpenAI-compatible API)")); col.addView(urlInput)

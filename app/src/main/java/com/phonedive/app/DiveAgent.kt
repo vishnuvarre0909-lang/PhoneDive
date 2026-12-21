@@ -37,7 +37,7 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
         try {
             val key = Prefs.get(svc, Prefs.KEY_API)
             val url = Prefs.get(svc, Prefs.KEY_URL, Prefs.DEF_URL)
-            val model = Prefs.get(svc, Prefs.KEY_MODEL, Prefs.DEF_MODEL)
+            val model = Prefs.model(svc)
             if (key.isBlank()) {
                 svc.finish("Add your AI API key in the PhoneDive app first.")
                 return

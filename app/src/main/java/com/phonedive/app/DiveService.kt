@@ -17,6 +17,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Display
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -64,6 +66,7 @@ class DiveService : AccessibilityService() {
         instance = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         buildOverlay()
+        if (Prefs.get(this, Prefs.KEY_BUBBLE, "1") == "1") showBubble()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -71,6 +74,7 @@ class DiveService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopTask()
+        hideBubble()
         removeOverlay()
         instance = null
         return super.onUnbind(intent)
@@ -94,6 +98,7 @@ class DiveService : AccessibilityService() {
             allowBtn?.visibility = View.GONE
             stopBtn?.text = "Stop"
             statusText?.text = "Starting: $task"
+            setBubbleState(BubbleState.RUNNING)
         }
         a.start()
     }
@@ -101,6 +106,179 @@ class DiveService : AccessibilityService() {
     fun stopTask() {
         answerConfirm(false)
         agent?.cancel()
+    }
+
+    // ---------------- Floating mic bubble ----------------
+    // Stays on screen as long as PhoneDive's accessibility service is on.
+    // Tap = speak a task (starts right away). Tap while running = stop.
+    // Drag = move it. Long-press = open the PhoneDive app.
+
+    private enum class BubbleState { IDLE, LISTENING, RUNNING }
+
+    private var bubble: TextView? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var bubbleState = BubbleState.IDLE
+
+    fun showBubble() = main.post {
+        if (bubble != null) return@post
+        val size = dp(58)
+        val b = TextView(this).apply {
+            text = "🎤"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            elevation = dp(6).toFloat()
+        }
+        val lp = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        val screen = screenSize()
+        lp.x = Prefs.get(this, Prefs.KEY_BUBBLE_X, "").toIntOrNull() ?: (screen.width() - size - dp(12))
+        lp.y = Prefs.get(this, Prefs.KEY_BUBBLE_Y, "").toIntOrNull() ?: (screen.height() / 2)
+        b.setOnTouchListener(BubbleTouch(lp))
+        try {
+            wm.addView(b, lp)
+            bubble = b
+            bubbleParams = lp
+            setBubbleState(if (isRunning) BubbleState.RUNNING else BubbleState.IDLE)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun hideBubble() = main.post {
+        bubble?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        bubble = null
+        bubbleParams = null
+    }
+
+    private fun setBubbleState(st: BubbleState) {
+        bubbleState = st
+        val b = bubble ?: return
+        val (color, icon) = when (st) {
+            BubbleState.IDLE -> "#FF2563EB" to "🎤"
+            BubbleState.LISTENING -> "#FFDC2626" to "👂"
+            BubbleState.RUNNING -> "#FFEA580C" to "⏹"
+        }
+        b.text = icon
+        b.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(color))
+            setStroke(dp(2), Color.WHITE)
+        }
+    }
+
+    private inner class BubbleTouch(val lp: WindowManager.LayoutParams) : View.OnTouchListener {
+        private val slop = ViewConfiguration.get(this@DiveService).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var startX = 0
+        private var startY = 0
+        private var dragging = false
+        private var longPressed = false
+        private val longPress = Runnable {
+            longPressed = true
+            openPhoneDive()
+        }
+
+        override fun onTouch(v: View, e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY
+                    startX = lp.x; startY = lp.y
+                    dragging = false; longPressed = false
+                    main.postDelayed(longPress, 650)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (!dragging && (Math.abs(dx) > slop || Math.abs(dy) > slop)) {
+                        dragging = true
+                        main.removeCallbacks(longPress)
+                    }
+                    if (dragging) {
+                        lp.x = startX + dx.toInt()
+                        lp.y = startY + dy.toInt()
+                        try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(longPress)
+                    if (dragging) {
+                        snapToEdge(v)
+                    } else if (!longPressed) {
+                        onBubbleTap()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> main.removeCallbacks(longPress)
+            }
+            return true
+        }
+
+        private fun snapToEdge(v: View) {
+            val w = screenSize().width()
+            lp.x = if (lp.x + v.width / 2 < w / 2) dp(4) else w - v.width - dp(4)
+            lp.y = lp.y.coerceAtLeast(dp(40))
+            try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
+            Prefs.set(this@DiveService, Prefs.KEY_BUBBLE_X, lp.x.toString())
+            Prefs.set(this@DiveService, Prefs.KEY_BUBBLE_Y, lp.y.toString())
+        }
+    }
+
+    private fun openPhoneDive() {
+        val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { startActivity(i) } catch (_: Exception) {}
+    }
+
+    private fun onBubbleTap() {
+        when (bubbleState) {
+            BubbleState.RUNNING -> {
+                if (isRunning) {
+                    stopTask()
+                    setStatus("Stopping…")
+                } else {
+                    setBubbleState(BubbleState.IDLE)
+                }
+            }
+            BubbleState.LISTENING -> {
+                setBubbleState(BubbleState.IDLE)
+                hideOverlay()
+            }
+            BubbleState.IDLE -> startListening()
+        }
+    }
+
+    /** Opens the phone's voice popup (works on every phone, no mic permission needed). */
+    private fun startListening() {
+        setBubbleState(BubbleState.LISTENING)
+        val i = Intent(this, VoiceActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        try {
+            startActivity(i)
+        } catch (_: Exception) {
+            setBubbleState(BubbleState.IDLE)
+            setStatus("Couldn't open voice input.")
+        }
+    }
+
+    /** Called by VoiceActivity with what the user said (null = cancelled / nothing heard). */
+    fun onVoiceResult(said: String?) = main.post {
+        if (said.isNullOrBlank()) {
+            setBubbleState(BubbleState.IDLE)
+            return@post
+        }
+        setBubbleState(BubbleState.RUNNING)
+        // Short pause so the voice popup is gone before the first screenshot
+        main.postDelayed({ startTask(said) }, 600)
+    }
+
+    fun onVoiceUnavailable() = main.post {
+        setBubbleState(BubbleState.IDLE)
+        setStatus("Voice input isn't available. Install or turn on Google voice typing, " +
+            "or long-press the button to type a task in the app.")
     }
 
     // ---------------- Floating overlay ----------------
@@ -172,6 +350,11 @@ class DiveService : AccessibilityService() {
     private fun hideOverlay() { overlay?.visibility = View.GONE }
 
     private fun onStopPressed() {
+        if (bubbleState == BubbleState.LISTENING) {
+            setBubbleState(BubbleState.IDLE)
+            hideOverlay()
+            return
+        }
         if (confirmLatch != null) answerConfirm(false)
         val a = agent
         if (a != null && a.isAlive) {
@@ -187,11 +370,19 @@ class DiveService : AccessibilityService() {
         statusText?.text = text
     }
 
-    fun finish(text: String) = main.post {
+    fun finish(text: String) {
+        // Ignore the last words of an older task that was replaced by a new one
+        val a = agent
+        if (a != null && a.isAlive && Thread.currentThread() is DiveAgent && Thread.currentThread() !== a) return
+        main.post { finishOnMain(text) }
+    }
+
+    private fun finishOnMain(text: String) {
         showOverlay()
         allowBtn?.visibility = View.GONE
         stopBtn?.text = "Close"
         statusText?.text = text
+        setBubbleState(BubbleState.IDLE)
     }
 
     private fun answerConfirm(ok: Boolean) {
@@ -231,6 +422,15 @@ class DiveService : AccessibilityService() {
 
     /** Makes the overlay invisible + untouchable so it isn't in screenshots or in the way of taps. */
     fun ghost(on: Boolean) = runOnMainAndWait {
+        bubble?.let { b ->
+            val bp = bubbleParams
+            b.alpha = if (on) 0f else 1f
+            if (bp != null) {
+                bp.flags = if (on) bp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                else bp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                try { wm.updateViewLayout(b, bp) } catch (_: Exception) {}
+            }
+        }
         val v = overlay ?: return@runOnMainAndWait
         val p = params ?: return@runOnMainAndWait
         v.alpha = if (on) 0f else 1f

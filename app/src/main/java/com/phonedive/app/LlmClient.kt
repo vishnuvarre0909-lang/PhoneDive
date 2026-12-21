@@ -52,7 +52,7 @@ object LlmClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            if (code !in 200..299) throw IOException("AI server error $code: ${text.take(300)}")
+            if (code !in 200..299) throw IOException(friendlyError(code, text))
             val msg = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
             val c = msg.opt("content")
             // Some providers return content as an array of parts
@@ -64,6 +64,21 @@ object LlmClient {
             return msg.optString("content", "")
         } finally {
             conn.disconnect()
+        }
+    }
+
+    /** Turns raw server errors into short messages (and never shows the account's user id). */
+    private fun friendlyError(code: Int, text: String): String {
+        val serverMsg = try {
+            JSONObject(text).optJSONObject("error")?.optString("message").orEmpty()
+        } catch (_: Exception) { "" }
+        return when (code) {
+            401, 403 -> "Your API key was refused. Check it in PhoneDive → AI settings."
+            402 -> "Your AI account is out of credits."
+            404 -> "This model isn't available anymore. Open PhoneDive → AI settings and pick another " +
+                "vision model (for example google/gemini-3.8-flash)."
+            429 -> "Too many requests right now. Wait a minute and try again."
+            else -> "AI server error $code" + if (serverMsg.isNotBlank()) ": ${serverMsg.take(200)}" else ""
         }
     }
 }
