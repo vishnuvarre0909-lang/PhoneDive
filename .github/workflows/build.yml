@@ -22,6 +22,12 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      # Keeps the same signing key between builds, so a new APK installs over the old one
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: phonedive-signing-key
+
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 

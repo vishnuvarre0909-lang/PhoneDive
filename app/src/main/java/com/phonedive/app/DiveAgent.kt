@@ -10,7 +10,11 @@ import java.io.ByteArrayOutputStream
  * The see → think → act loop.
  * Each step: screenshot + element list → AI picks ONE action → PhoneDive does it.
  */
-class DiveAgent(private val svc: DiveService, private val task: String) : Thread("DiveAgent") {
+class DiveAgent(
+    private val svc: DiveService,
+    val task: String,
+    private val previous: String = ""
+) : Thread("DiveAgent") {
 
     companion object {
         const val MAX_STEPS = 30
@@ -48,7 +52,7 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
 
             for (step in 1..MAX_STEPS) {
                 if (cancelled) break
-                svc.setStatus("Step $step · looking at the screen…")
+                svc.setMood(Mood.THINKING)
                 if (step > 1) Thread.sleep(450) // let the last action finish animating
 
                 val hid = svc.ghost(true)
@@ -64,6 +68,10 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
 
                 val userText = buildString {
                     append("TASK: ").append(task).append("\n\n")
+                    if (previous.isNotBlank()) {
+                        append("Just before this, you finished: ").append(previous)
+                        append("\n(Background only, for words like \"it\" or \"the first one\". Do the TASK, don't repeat this.)\n\n")
+                    }
                     if (imageB64 != null) {
                         append("Screenshot is ${IMAGE_WIDTH}x${(screen.height() * scale).toInt()} px; ")
                         append("x/y below and in your reply use these image pixels.\n")
@@ -84,7 +92,6 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
                 }
 
                 if (cancelled) break
-                svc.setStatus("Step $step · thinking…")
                 val raw = LlmClient.chat(url, key, model, system, userText, imageB64)
                     .replace(Regex("(?s)<think>.*?</think>"), "") // drop any visible "thinking"
                 if (cancelled) break
@@ -199,9 +206,11 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
                 }
                 approvalPending = false
 
-                svc.ghost(true)
+                svc.guideTo(x, y)
+                if (cancelled) { svc.guideDone(); return "User stopped the task." }
+                svc.ripple(x, y)
                 var ok = svc.tap(x, y, longPress = action == "long_press")
-                svc.ghost(false)
+                svc.guideDone()
                 if (!ok && target != null && target.node.isClickable) {
                     ok = target.node.performAction(
                         if (action == "long_press") android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK
@@ -211,7 +220,13 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
                 return if (ok) "ok" else "tap failed"
             }
 
-            "type" -> return svc.typeInto(el?.node, a.optString("text"))
+            "type" -> {
+                if (el != null) {
+                    svc.guideTo(el.rect.exactCenterX(), el.rect.exactCenterY())
+                    svc.guideDone()
+                }
+                return svc.typeInto(el?.node, a.optString("text"))
+            }
             "enter" -> return svc.pressEnter(el?.node)
 
             "scroll", "swipe" -> {
@@ -220,14 +235,17 @@ class DiveAgent(private val svc: DiveService, private val task: String) : Thread
                 val cy = area.exactCenterY()
                 val dx = area.width() * 0.35f
                 val dy = area.height() * 0.30f
-                svc.ghost(true)
-                val ok = when (a.optString("direction", "down").lowercase()) {
-                    "up" -> svc.swipe(cx, cy - dy, cx, cy + dy)       // see content above
-                    "left" -> svc.swipe(cx - dx, cy, cx + dx, cy)
-                    "right" -> svc.swipe(cx + dx, cy, cx - dx, cy)
-                    else -> svc.swipe(cx, cy + dy, cx, cy - dy)       // "down": see content below
+                val p = when (a.optString("direction", "down").lowercase()) {
+                    "up" -> floatArrayOf(cx, cy - dy, cx, cy + dy)      // see content above
+                    "left" -> floatArrayOf(cx - dx, cy, cx + dx, cy)
+                    "right" -> floatArrayOf(cx + dx, cy, cx - dx, cy)
+                    else -> floatArrayOf(cx, cy + dy, cx, cy - dy)      // "down": see content below
                 }
-                svc.ghost(false)
+                svc.guideTo(p[0], p[1])
+                if (cancelled) { svc.guideDone(); return "User stopped the task." }
+                svc.guideAlong(p[2], p[3], 400)
+                val ok = svc.swipe(p[0], p[1], p[2], p[3])
+                svc.guideDone()
                 return if (ok) "ok" else "scroll failed"
             }
 

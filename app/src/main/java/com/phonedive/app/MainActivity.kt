@@ -2,185 +2,305 @@ package com.phonedive.app
 
 import android.Manifest
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
-import android.speech.RecognizerIntent
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
-import android.widget.Button
+import android.view.Window
+import android.view.WindowInsetsController
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.Switch
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
 
-    private val reqSpeech = 42
-    private lateinit var statusView: TextView
-    private lateinit var enableBtn: Button
+    private class Colors(night: Boolean) {
+        val sky = Color.parseColor(if (night) "#0B1A33" else "#CFE5FB")
+        val ground = Color.parseColor(if (night) "#13233F" else "#F4F9FE")
+        val card = Color.parseColor(if (night) "#1C3054" else "#FFFFFF")
+        val ink = Color.parseColor(if (night) "#EDF4FC" else "#12233D")
+        val soft = Color.parseColor(if (night) "#A9BCD6" else "#4A5F7E")
+        val edge = Color.parseColor(if (night) "#34507F" else "#C3D5E8")
+        val action = Color.parseColor("#2563EB")
+        val stop = Color.parseColor("#C2371C")
+    }
+
+    private lateinit var c: Colors
+    private lateinit var guide: ParachuteView
+    private lateinit var headline: TextView
+    private lateinit var lastView: TextView
+    private lateinit var setupBox: LinearLayout
     private lateinit var taskInput: EditText
+    private lateinit var speakBtn: TextView
+    private lateinit var startBtn: TextView
     private lateinit var keyInput: EditText
     private lateinit var urlInput: EditText
     private lateinit var modelInput: EditText
+    private lateinit var aiBox: LinearLayout
+    private lateinit var scroll: ScrollView
+    private var shownSetup = ""
+    private val ui = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() { refresh(); ui.postDelayed(this, 500) }
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(28), dp(20), dp(28))
+        requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
+        c = Colors(night)
+
+        val col = column().apply { setPadding(dp(20), dp(20), dp(20), dp(32)) }
+
+        // The guide shows the same face here as it does over other apps
+        guide = ParachuteView(this, lively = true)
+        col.addView(guide, LinearLayout.LayoutParams(dp(148), dp(148)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        headline = text("", 26f, c.ink, bold = true).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        col.addView(headline, wide(top = 8))
+        lastView = text("", 15f, c.soft).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setTextIsSelectable(true)
         }
+        col.addView(lastView, wide(top = 6))
 
-        col.addView(TextView(this).apply {
-            text = "🪂 PhoneDive"
-            textSize = 30f
-            setTypeface(typeface, Typeface.BOLD)
-        })
-        col.addView(TextView(this).apply {
-            text = "Say or type a task. PhoneDive looks at your screen and taps, types and scrolls for you. " +
-                "Use the floating 🎤 button from any app."
-            textSize = 15f
-            setPadding(0, dp(6), 0, dp(14))
-        })
+        setupBox = column()
+        col.addView(setupBox, wide(top = 16))
 
-        statusView = TextView(this).apply { textSize = 15f; setPadding(0, 0, 0, dp(6)) }
-        col.addView(statusView)
-
-        enableBtn = Button(this).apply {
-            text = "Turn on PhoneDive in Accessibility"
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        }
-        col.addView(enableBtn)
-
-        taskInput = EditText(this).apply {
-            hint = "e.g. Open YouTube and search for Telugu Ramayana"
-            minLines = 3
-            gravity = android.view.Gravity.TOP
+        // ---- Task ----
+        taskInput = field("Open YouTube and search for Telugu Ramayana").apply {
+            minLines = 2
+            gravity = Gravity.TOP
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
-        col.addView(section("Task"))
-        col.addView(taskInput)
+        col.addView(taskInput, wide(top = 16))
 
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val mic = Button(this).apply { text = "🎤 Speak"; setOnClickListener { startSpeech() } }
-        val go = Button(this).apply { text = "Start ▶"; setOnClickListener { startDive() } }
-        row.addView(mic, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(go, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        col.addView(row)
-        col.addView(Button(this).apply {
-            text = "Stop current task"
-            setOnClickListener { DiveService.instance?.stopTask(); toast("Stopping") }
-        })
+        val row = LinearLayout(this)
+        speakBtn = button("Speak", filled = false) { onSpeak() }
+        startBtn = button("Start", filled = true) { onStartTapped() }
+        row.addView(speakBtn, LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(10) })
+        row.addView(startBtn, LinearLayout.LayoutParams(0, dp(52), 1f))
+        col.addView(row, wide(top = 10))
 
-        col.addView(section("Hands-free"))
-        col.addView(TextView(this).apply {
-            textSize = 14f
-            text = "Just say \"Dive\" and your task, e.g. \"Dive, open YouTube and search Ramayana\". " +
-                "Or say \"Dive\", pause, then the task. Works in any app while the screen is on and unlocked. " +
-                "Uses more battery and internet; Android shows its green mic dot while it listens."
-        })
-        col.addView(Switch(this).apply {
-            text = "Always listen for \"Dive\""
-            textSize = 16f
-            setPadding(0, dp(8), 0, dp(4))
-            isChecked = Prefs.get(this@MainActivity, Prefs.KEY_HANDS_FREE, "1") == "1"
-            setOnCheckedChangeListener { _, on ->
-                Prefs.set(this@MainActivity, Prefs.KEY_HANDS_FREE, if (on) "1" else "0")
-                DiveService.instance?.setHandsFree(on)
-            }
-        })
+        val chips = LinearLayout(this)
+        for (t in listOf(
+            "What's on my screen?", "Turn on dark mode", "Set an alarm for 6 am",
+            "Find a biryani recipe on YouTube", "Check my battery usage"
+        )) {
+            chips.addView(text(t, 14f, c.ink).apply {
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = pressable(c.card, 24, c.edge)
+                setOnClickListener { taskInput.setText(t); taskInput.setSelection(t.length) }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        }
+        col.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }, wide(top = 12))
 
-        col.addView(section("Floating mic button"))
-        col.addView(TextView(this).apply {
-            textSize = 14f
-            text = "A round 🎤 button that stays on top of every app while PhoneDive is on in Accessibility.\n" +
-                "• Tap it and speak — no popups. It turns red 👂 while listening, orange ⏹ while working, " +
-                "green ✓ when done (⚠ if something went wrong; see the result at the top of this app).\n" +
-                "• Tap ⏹ while a task runs to stop it.\n" +
-                "• Drag to move it, long-press to open this app."
-        })
-        col.addView(Switch(this).apply {
-            text = "Show floating mic button (turn off for no button at all)"
-            textSize = 16f
-            setPadding(0, dp(8), 0, dp(4))
-            isChecked = Prefs.get(this@MainActivity, Prefs.KEY_BUBBLE, "1") == "1"
-            setOnCheckedChangeListener { _, on ->
-                Prefs.set(this@MainActivity, Prefs.KEY_BUBBLE, if (on) "1" else "0")
-                val svc = DiveService.instance
-                if (on) svc?.showBubble() else svc?.hideBubble()
-            }
-        })
+        // ---- How it behaves ----
+        col.addView(heading("How it behaves"), wide(top = 28))
+        col.addView(toggle("Listen for \"Dive\"",
+            "Say \"Dive, open YouTube\" in any app while the screen is on. Uses more battery.",
+            Prefs.KEY_HANDS_FREE) { DiveService.instance?.setHandsFree(it) }, wide(top = 8))
+        col.addView(toggle("Show the parachute",
+            "Tap it and speak. Tap it again to stop. Drag to move it, hold to open this app.",
+            Prefs.KEY_BUBBLE) { on ->
+            DiveService.instance?.let { if (on) it.showBubble() else it.hideBubble() }
+        }, wide(top = 8))
+        col.addView(toggle("Say answers out loud",
+            "Stays quiet when your phone is on silent or vibrate.",
+            Prefs.KEY_SPEAK) {}, wide(top = 8))
 
-        col.addView(section("AI settings"))
-        keyInput = EditText(this).apply {
-            hint = "API key (e.g. OpenRouter sk-or-…)"
+        // ---- AI settings, folded away once they work ----
+        aiBox = column()
+        keyInput = field("Paste your API key").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(Prefs.get(this@MainActivity, Prefs.KEY_API))
         }
-        urlInput = EditText(this).apply {
-            hint = "Server URL"
+        urlInput = field(Prefs.DEF_URL).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(Prefs.get(this@MainActivity, Prefs.KEY_URL, Prefs.DEF_URL))
         }
-        modelInput = EditText(this).apply {
-            hint = "Model (must support images)"
+        modelInput = field(Prefs.DEF_MODEL).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setText(Prefs.model(this@MainActivity))
         }
-        col.addView(label("API key")); col.addView(keyInput)
-        col.addView(label("Server URL (any OpenAI-compatible API)")); col.addView(urlInput)
-        col.addView(label("Model (needs vision)")); col.addView(modelInput)
-        col.addView(Button(this).apply { text = "Save settings"; setOnClickListener { save(); toast("Saved") } })
+        aiBox.addView(text("API key (stored only on this phone)", 14f, c.soft), wide(top = 8))
+        aiBox.addView(keyInput, wide(top = 4))
+        aiBox.addView(text("Server (any OpenAI-compatible address)", 14f, c.soft), wide(top = 12))
+        aiBox.addView(urlInput, wide(top = 4))
+        aiBox.addView(text("Model (must understand images)", 14f, c.soft), wide(top = 12))
+        aiBox.addView(modelInput, wide(top = 4))
+        aiBox.addView(button("Save", filled = true) { save(); toast("Saved"); refresh() }, wide(top = 12, height = 52))
+        aiBox.visibility = View.GONE
 
-        col.addView(TextView(this).apply {
-            textSize = 13f
-            setPadding(0, dp(16), 0, 0)
-            text = "Tips\n" +
-                "• If the Accessibility switch is greyed out (Android 13+, installed from an APK): " +
-                "Settings → Apps → PhoneDive → ⋮ → Allow restricted settings, then try again.\n" +
-                "• PhoneDive asks before sending, paying or deleting anything, and never types passwords or OTPs.\n" +
-                "• Banking and some payment apps block screenshots; PhoneDive will only see their text.\n" +
-                "• Your API key is stored only on this phone."
-        })
+        val aiHead = heading("AI settings  ▾").apply {
+            setPadding(0, dp(12), 0, dp(12))
+            setOnClickListener { showAi(aiBox.visibility != View.VISIBLE) }
+        }
+        aiHeading = aiHead
+        col.addView(aiHead, wide(top = 16))
+        col.addView(aiBox, wide())
 
-        setContentView(ScrollView(this).apply { addView(col) })
+        col.addView(text(
+            "PhoneDive asks before it sends, pays or deletes, and never types passwords or OTPs. " +
+                "While a task runs, screenshots go to the AI server set above.\n\n" +
+                "Tip: add the PhoneDive tile to your quick settings to start it from anywhere.",
+            14f, c.soft), wide(top = 20))
+
+        scroll = ScrollView(this).apply {
+            isFillViewport = true
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(c.sky, c.ground))
+            addView(col)
+        }
+        setContentView(scroll)
+        window.statusBarColor = c.sky
+        window.navigationBarColor = c.ground
+        val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.decorView.post {
+            window.insetsController?.setSystemBarsAppearance(if (night) 0 else light, light)
+        }
     }
+
+    private lateinit var aiHeading: TextView
 
     override fun onResume() {
         super.onResume()
-        refreshStatus()
-        // The floating mic listens quietly, so it needs the microphone once
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        ui.post(tick)
+    }
+
+    override fun onPause() {
+        ui.removeCallbacks(tick)
+        super.onPause()
+    }
+
+    // ---------------- What the screen shows ----------------
+
+    private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun refresh() {
+        val svc = DiveService.instance
+        val key = Prefs.get(this, Prefs.KEY_API).isNotBlank()
+        val left = listOf(key, hasMic(), svc != null).count { !it }
+        val running = svc?.isRunning == true
+        val listening = svc?.isListening == true
+        val last = Prefs.get(this, Prefs.KEY_LAST)
+
+        val mood = when {
+            running -> Mood.THINKING
+            listening -> Mood.LISTENING
+            left == 0 && last.startsWith("✅") -> Mood.DONE
+            else -> Mood.IDLE
+        }
+        if (guide.mood != mood) guide.mood = mood
+        put(headline, when {
+            running -> "Working on it"
+            listening -> "Listening"
+            left > 0 -> if (left == 1) "One step left" else "$left steps to set up"
+            else -> "What should I do?"
+        })
+        put(lastView, if (left > 0) "" else last)
+        lastView.visibility = if (lastView.text.isEmpty()) View.GONE else View.VISIBLE
+        val startText = if (running) "Stop" else "Start"
+        if (startBtn.text.toString() != startText) {
+            startBtn.text = startText
+            startBtn.background = pressable(if (running) c.stop else c.action, 16)
+        }
+        put(speakBtn, if (listening) "Listening…" else "Speak")
+
+        val now = "$key ${hasMic()} ${svc != null}"
+        if (now != shownSetup) { shownSetup = now; buildSetup(key, svc != null) }
+    }
+
+    private fun put(v: TextView, t: String) { if (v.text.toString() != t) v.text = t }
+
+    /** Only the steps that are still missing. */
+    private fun buildSetup(key: Boolean, on: Boolean) {
+        setupBox.removeAllViews()
+        if (!key) step("Add your AI key", "An OpenRouter key works.", "Add key") {
+            showAi(true)
+            scroll.post { scroll.smoothScrollTo(0, aiHeading.top) }
+            keyInput.requestFocus()
+        }
+        if (!hasMic()) step("Allow the microphone", "So you can speak your tasks.", "Allow") {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 9)
+        }
+        if (!on) {
+            step("Turn on PhoneDive in Accessibility", "This lets it see the screen and tap for you.", "Open") {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            step("Is that switch greyed out?", "In App info, tap ⋮, then Allow restricted settings.", "App info") {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
         }
     }
 
-    private fun refreshStatus() {
-        val on = DiveService.instance != null
-        val last = Prefs.get(this, Prefs.KEY_LAST)
-        statusView.text = (if (on) "● Ready — accessibility is on" else "○ Accessibility is off — turn it on to start") +
-            if (last.isNotBlank()) "\nLast: $last" else ""
-        enableBtn.visibility = if (on) View.GONE else View.VISIBLE
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (hasMic()) {
+            DiveService.instance?.setHandsFree(Prefs.get(this, Prefs.KEY_HANDS_FREE, "1") == "1")
+        } else if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            // Android won't ask again: send the user to the right page
+            toast("Allow Microphone under Permissions")
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
     }
 
-    private fun section(t: String) = TextView(this).apply {
-        text = t
-        textSize = 18f
-        setTypeface(typeface, Typeface.BOLD)
-        setPadding(0, dp(18), 0, dp(4))
+    private fun showAi(on: Boolean) {
+        aiBox.visibility = if (on) View.VISIBLE else View.GONE
+        aiHeading.text = if (on) "AI settings  ▴" else "AI settings  ▾"
     }
 
-    private fun label(t: String) = TextView(this).apply {
-        text = t
-        textSize = 13f
-        setPadding(0, dp(8), 0, 0)
+    // ---------------- Actions ----------------
+
+    private fun ready(needMic: Boolean): DiveService? {
+        val svc = DiveService.instance
+        val missing = when {
+            Prefs.get(this, Prefs.KEY_API).isBlank() -> "Add your AI key first"
+            needMic && !hasMic() -> "Allow the microphone first"
+            svc == null -> "Turn on PhoneDive in Accessibility first"
+            else -> return svc
+        }
+        toast(missing)
+        scroll.smoothScrollTo(0, 0)
+        return null
+    }
+
+    private fun onSpeak() {
+        save()
+        ready(needMic = true)?.listenNow()
+    }
+
+    private fun onStartTapped() {
+        val running = DiveService.instance
+        if (running?.isRunning == true) { running.stopTask(); return }
+        save()
+        val task = taskInput.text.toString().trim()
+        if (task.isEmpty()) { toast("Type a task, or tap Speak"); return }
+        val svc = ready(needMic = false) ?: return
+        svc.startTask(task)
+        moveTaskToBack(true) // get out of the way so PhoneDive can use other apps
     }
 
     private fun save() {
@@ -189,39 +309,85 @@ class MainActivity : Activity() {
         Prefs.set(this, Prefs.KEY_MODEL, modelInput.text.toString().trim().ifEmpty { Prefs.DEF_MODEL })
     }
 
-    private fun startDive() {
-        save()
-        val task = taskInput.text.toString().trim()
-        if (task.isEmpty()) { toast("Type or say a task first"); return }
-        if (Prefs.get(this, Prefs.KEY_API).isBlank()) { toast("Add your API key in AI settings"); return }
-        val svc = DiveService.instance
-        if (svc == null) {
-            toast("Turn on PhoneDive in Accessibility first")
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            return
-        }
-        svc.startTask(task)
-        moveTaskToBack(true) // get out of the way so PhoneDive can use other apps
+    // ---------------- Building blocks ----------------
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun wide(top: Int = 0, height: Int = -2) =
+        LinearLayout.LayoutParams(-1, if (height > 0) dp(height) else height).apply { topMargin = dp(top) }
+
+    private fun text(t: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = t
+        textSize = size
+        setTextColor(color)
+        setLineSpacing(0f, 1.12f)
+        if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
 
-    private fun startSpeech() {
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a task for PhoneDive")
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(i, reqSpeech)
-        } catch (_: ActivityNotFoundException) {
-            toast("Voice input isn't available on this phone")
-        }
+    private fun heading(t: String) = text(t, 18f, c.ink, bold = true)
+
+    private fun shape(color: Int, radius: Int, edge: Int? = null) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+        if (edge != null) setStroke(dp(1), edge)
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == reqSpeech && resultCode == RESULT_OK) {
-            val said = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!said.isNullOrBlank()) taskInput.setText(said)
+    private fun pressable(color: Int, radius: Int, edge: Int? = null) =
+        RippleDrawable(ColorStateList.valueOf(0x33808080), shape(color, radius, edge), null)
+
+    private fun button(t: String, filled: Boolean, onClick: () -> Unit) =
+        text(t, 17f, if (filled) Color.WHITE else c.ink, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = if (filled) pressable(c.action, 16) else pressable(c.card, 16, c.edge)
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+
+    private fun field(hintText: String) = EditText(this).apply {
+        hint = hintText
+        textSize = 17f
+        setTextColor(c.ink)
+        setHintTextColor(c.soft)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        background = shape(c.card, 16, c.edge)
+    }
+
+    private fun step(title: String, why: String, action: String, onClick: () -> Unit) {
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(12), dp(12))
+            background = shape(c.card, 16, c.edge)
+        }
+        val words = column()
+        words.addView(text(title, 16f, c.ink, bold = true))
+        words.addView(text(why, 14f, c.soft))
+        row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(button(action, filled = true, onClick).apply {
+            textSize = 15f
+            setPadding(dp(16), 0, dp(16), 0)
+        }, LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(12) })
+        setupBox.addView(row, wide(top = 8))
+    }
+
+    private fun toggle(title: String, why: String, key: String, onChange: (Boolean) -> Unit): View {
+        val sw = Switch(this).apply {
+            isChecked = Prefs.get(this@MainActivity, key, "1") == "1"
+            contentDescription = title
+            setOnCheckedChangeListener { _, on ->
+                Prefs.set(this@MainActivity, key, if (on) "1" else "0")
+                onChange(on)
+            }
+        }
+        val words = column()
+        words.addView(text(title, 16f, c.ink, bold = true))
+        words.addView(text(why, 14f, c.soft))
+        return LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = pressable(c.card, 16, c.edge)
+            addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(sw, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
+            setOnClickListener { sw.toggle() }
         }
     }
 

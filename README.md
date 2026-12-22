@@ -14,7 +14,21 @@ looks at your screen, then taps, types and scrolls in your other apps until the 
 1. An **Accessibility Service** (`DiveService.kt`) takes a screenshot and reads the list of buttons, text boxes and labels on screen.
 2. The **agent loop** (`DiveAgent.kt`) sends the screenshot and the element list to a vision AI model, which replies with ONE action as JSON, e.g. `{"action":"tap","element":4}`.
 3. PhoneDive performs the action (a tap gesture, typing, scrolling, opening an app, Back or Home), then looks at the screen again. It repeats this for up to 30 steps.
-4. A **floating bar** shows each step and has a **Stop** button.
+4. The **parachute** glides to each thing it is about to tap, so you can follow along. Tap it to stop.
+
+## The parachute
+
+| Look | Meaning |
+|---|---|
+| Blue | Ready. Tap it and speak, or say "Dive, ..." |
+| Red, fills as you talk | Listening |
+| Orange, eyes wandering | Thinking |
+| Orange, gliding | On its way to tap or scroll |
+| Green, smiling | Done |
+| Grey | Something went wrong (open the app to see what) |
+
+It says the answer out loud unless the phone is on silent or vibrate. It also remembers the last task for
+five minutes, so you can follow up with "now play the first one". There is a quick settings tile too.
 
 **Safety built in**
 - It asks you (**Allow / Stop**) before tapping Send, Pay, Buy, Delete, Post, Call and similar buttons, even if the AI forgets to ask.
@@ -35,10 +49,10 @@ looks at your screen, then taps, types and scrolls in your other apps until the 
 2. Open PhoneDive and enter your settings under **AI settings**:
    - **API key:** an [OpenRouter](https://openrouter.ai) key works out of the box.
    - **Server URL:** `https://openrouter.ai/api/v1`. Any OpenAI-compatible API works.
-   - **Model:** any model that accepts images. The default is `google/gemini-2.5-flash` (fast and cheap). For tricky tasks, try a stronger vision model.
-3. Tap **Turn on PhoneDive in Accessibility**, open PhoneDive and switch it on.
+   - **Model:** any model that accepts images. The default is `google/gemini-3.8-flash`. For tricky tasks, try a stronger vision model.
+3. Tap **Turn on PhoneDive in Accessibility** (the **Open** button), open PhoneDive and switch it on.
    - If the switch is greyed out (Android 13+): go to **Settings → Apps → PhoneDive → ⋮ → Allow restricted settings**, then try again.
-4. Type or speak a task and tap **Start ▶**.
+4. Type a task and tap **Start**, or tap **Speak**.
 
 ## Limits
 
@@ -51,7 +65,9 @@ looks at your screen, then taps, types and scrolls in your other apps until the 
 
 ```
 app/src/main/java/com/phonedive/app/
-  MainActivity.kt   – task box, voice input, settings
+  MainActivity.kt   – home screen: setup steps, task box, settings
+  Parachute.kt      – draws the parachute and its moods
+  DiveTile.kt       – quick settings tile
   DiveService.kt    – accessibility service: screenshot, read screen, tap/type/scroll, overlay
   DiveAgent.kt      – the see → think → act loop + AI instructions
   LlmClient.kt      – calls the AI (OpenAI-compatible chat API)
