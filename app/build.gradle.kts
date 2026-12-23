@@ -16,6 +16,15 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
+    // The build server keeps one key so that updates install over each other
+    val key = rootProject.file("signing/phonedive.keystore")
+    if (key.exists()) signingConfigs.getByName("debug") {
+        storeFile = key
+        storePassword = "android"
+        keyAlias = "androiddebugkey"
+        keyPassword = "android"
+    }
+
     buildTypes {
         release { isMinifyEnabled = false }
     }

@@ -35,8 +35,16 @@ jobs:
       # Keeps the same signing key between builds, so a new APK installs over the old one
       - uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: phonedive-signing-key
+          path: signing/phonedive.keystore
+          key: phonedive-signing-key-v2
+
+      # First build only: the key is kept in the private build cache, never in the repo
+      - name: Create signing key if missing
+        run: |
+          mkdir -p signing
+          test -f signing/phonedive.keystore || keytool -genkeypair -keystore signing/phonedive.keystore \
+            -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=PhoneDive"
 
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
