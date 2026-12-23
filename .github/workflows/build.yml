@@ -22,6 +22,16 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      # The small offline speech model for the "Dive" wake word, from Vosk's official demo (Apache 2.0)
+      - name: Add speech model
+        run: |
+          git init -q /tmp/vosk
+          git -C /tmp/vosk fetch -q --depth 1 https://github.com/alphacep/vosk-android-demo a5e58ec399135f78325bd3e289849fc3fb57ce96
+          git -C /tmp/vosk checkout -q FETCH_HEAD
+          mkdir -p app/src/main/assets
+          cp -r /tmp/vosk/models/src/main/assets/model-en-us app/src/main/assets/
+          test -s app/src/main/assets/model-en-us/am/final.mdl
+
       # Keeps the same signing key between builds, so a new APK installs over the old one
       - uses: actions/cache@v4
         with:

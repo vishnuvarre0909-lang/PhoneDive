@@ -28,6 +28,7 @@ class ParachutePainter {
 
     var mood = Mood.IDLE
     var voice = 0f       // 0..1, how loud you are speaking
+    var awake = false    // waiting for "Dive": the point turns red
     var tilt = 0f        // degrees, leans while gliding
     var lookX = 0f       // -1..1, where the eyes point
     var lookY = 0f
@@ -103,7 +104,7 @@ class ParachutePainter {
         path.cubicTo(43f, 75f, 57f, 75f, 57f, 84f)
         path.cubicTo(57f, 88f, 55f, 90f, TIP_X, TIP_Y)
         path.close()
-        fill.color = WHITE
+        fill.color = if (awake && mood == Mood.IDLE) 0xFFDC2646.toInt() else WHITE
         c.drawPath(path, fill)
         line.color = INK
         line.strokeWidth = 2.2f

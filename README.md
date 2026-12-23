@@ -20,7 +20,8 @@ looks at your screen, then taps, types and scrolls in your other apps until the 
 
 | Look | Meaning |
 |---|---|
-| Blue | Ready. Tap it and speak, or say "Dive, ..." |
+| Blue | Ready. Tap it and speak |
+| Blue with a red point | Also waiting for "Dive". Say it, wait for red, then say your task |
 | Red, fills as you talk | Listening |
 | Orange, eyes wandering | Thinking |
 | Orange, gliding | On its way to tap or scroll |
@@ -67,6 +68,7 @@ five minutes, so you can follow up with "now play the first one". There is a qui
 app/src/main/java/com/phonedive/app/
   MainActivity.kt   – home screen: setup steps, task box, settings
   Parachute.kt      – draws the parachute and its moods
+  WakeWord.kt       – hears "Dive" on the phone itself (Vosk, offline)
   DiveTile.kt       – quick settings tile
   DiveService.kt    – accessibility service: screenshot, read screen, tap/type/scroll, overlay
   DiveAgent.kt      – the see → think → act loop + AI instructions

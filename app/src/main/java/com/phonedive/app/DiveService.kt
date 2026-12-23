@@ -9,6 +9,7 @@ import android.Manifest
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -27,7 +28,10 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -89,6 +93,7 @@ class DiveService : AccessibilityService() {
         if (Prefs.get(this, Prefs.KEY_BUBBLE, "1") == "1") showBubble()
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
         try {
@@ -96,14 +101,19 @@ class DiveService : AccessibilityService() {
             else registerReceiver(screenReceiver, f)
         } catch (_: Exception) {}
         setUpVoice()
+        screenOn = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive && !isLocked()
         setHandsFree(Prefs.get(this, Prefs.KEY_HANDS_FREE, "1") == "1")
     }
+
+    private fun isLocked() = (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
 
     // Hands-free listening pauses while the screen is off (saves battery)
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
             when (i?.action) {
                 Intent.ACTION_SCREEN_OFF -> { screenOn = false; stopListening() }
+                // Without a lock (or still unlocked), Android sends only SCREEN_ON
+                Intent.ACTION_SCREEN_ON -> if (!isLocked()) { screenOn = true; resumeHandsFree() }
                 Intent.ACTION_USER_PRESENT -> { screenOn = true; resumeHandsFree() } // unlocked
             }
         }
@@ -210,6 +220,7 @@ class DiveService : AccessibilityService() {
             bubbleParams = lp
             setBubbleState(if (isRunning) Mood.THINKING else Mood.IDLE)
             measureShift()
+            showAwake(wakeWord != null)
         } catch (_: Exception) {
         }
     }
@@ -538,10 +549,75 @@ class DiveService : AccessibilityService() {
     }
 
     private fun resumeHandsFree() {
-        if (!handsFree || !screenOn || isRunning || listening || speaking) return
+        if (!handsFree || !screenOn || isRunning || listening || speaking || wakeWord != null) return
         main.postDelayed({
-            if (handsFree && screenOn && !isRunning && !listening && !speaking) startListening(direct = false)
+            if (!handsFree || !screenOn || isRunning || listening || speaking || wakeWord != null) return@postDelayed
+            if (wakeWorks && WakeWord.isBundled(this)) startWakeWord() else startListening(direct = false)
         }, 250)
+    }
+
+    // ---- The on-phone "Dive" detector (WakeWord.kt) ----
+
+    private var wakeWord: WakeWord? = null
+    private var wakeWorks = true // false if it can't run on this phone: Google's voice service is used instead
+
+    /** Shown in the app under the "Listen for Dive" switch. */
+    @Volatile var wakeStatus = ""
+        private set
+
+    private fun startWakeWord() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            wakeStatus = "Allow the microphone first."
+            return
+        }
+        var me: WakeWord? = null
+        val w = WakeWord(this,
+            onStatus = { if (wakeWord === me) wakeStatus = it },
+            onWake = {
+                main.post {
+                    if (wakeWord === me) { // ignore it if a tap or a task got there first
+                        wakeWord = null
+                        buzz()
+                        startListening(direct = true)
+                    }
+                }
+            },
+            onBroken = {
+                main.post {
+                    if (wakeWord === me) {
+                        wakeWord = null
+                        wakeWorks = false
+                        wakeStatus = "Using Google's voice service (less reliable on this phone)."
+                        showAwake(false)
+                        resumeHandsFree()
+                    }
+                }
+            })
+        me = w
+        wakeWord = w
+        showAwake(true)
+        w.start()
+    }
+
+    private fun stopWakeWord() {
+        wakeWord?.finish()
+        wakeWord = null
+        wakeStatus = ""
+        showAwake(false)
+    }
+
+    /** The parachute's point is red while it waits for "Dive". */
+    private fun showAwake(on: Boolean) {
+        bubble?.painter?.awake = on
+        bubble?.invalidate()
+    }
+
+    private fun buzz() {
+        try {
+            @Suppress("DEPRECATION")
+            (getSystemService(VIBRATOR_SERVICE) as Vibrator)
+                .vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Exception) {}
     }
 
     /** Returns the command after the wake word, "" if only the wake word was said, null if not said. */
@@ -678,6 +754,7 @@ class DiveService : AccessibilityService() {
 
     /** Stops listening but keeps the listener for next time (recreating it each time breaks MIUI). */
     private fun stopListening() {
+        stopWakeWord()
         if (listening) {
             try { recognizer?.cancel() } catch (_: Exception) {}
         }

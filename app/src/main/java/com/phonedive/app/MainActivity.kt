@@ -120,8 +120,11 @@ class MainActivity : Activity() {
         // ---- How it behaves ----
         col.addView(heading("How it behaves"), wide(top = 28))
         col.addView(toggle("Listen for \"Dive\"",
-            "Say \"Dive, open YouTube\" in any app while the screen is on. Uses more battery.",
+            "Say \"Dive\", wait until the parachute turns red, then say your task. Works in any app while " +
+                "the phone is unlocked. Uses more battery.",
             Prefs.KEY_HANDS_FREE) { DiveService.instance?.setHandsFree(it) }, wide(top = 8))
+        wakeView = text("", 14f, c.ink).apply { setPadding(dp(16), 0, dp(16), 0) }
+        col.addView(wakeView, wide(top = 6))
         col.addView(toggle("Show the parachute",
             "Tap it and speak. Tap it again to stop. Drag to move it, hold to open this app.",
             Prefs.KEY_BUBBLE) { on ->
@@ -183,6 +186,7 @@ class MainActivity : Activity() {
         }
     }
 
+    private lateinit var wakeView: TextView
     private lateinit var aiHeading: TextView
 
     override fun onResume() {
@@ -228,6 +232,10 @@ class MainActivity : Activity() {
             startBtn.background = pressable(if (running) c.stop else c.action, 16)
         }
         put(speakBtn, if (listening) "Listening…" else "Speak")
+
+        put(wakeView, svc?.wakeStatus.orEmpty())
+        wakeView.visibility = if (wakeView.text.isEmpty()) View.GONE else View.VISIBLE
+        if (guide.painter.awake != !svc?.wakeStatus.isNullOrEmpty()) guide.painter.awake = !guide.painter.awake
 
         val now = "$key ${hasMic()} ${svc != null}"
         if (now != shownSetup) { shownSetup = now; buildSetup(key, svc != null) }
