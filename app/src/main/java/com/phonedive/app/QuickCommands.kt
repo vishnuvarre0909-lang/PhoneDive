@@ -28,69 +28,158 @@ sealed class Quick {
 
 object QuickCommands {
 
-    private const val CHEY = "(?:che+yy?|che+yy?[iu]|che+yy?andi)" // Teglish "do it": chey, cheyi, cheyandi
+    private const val CHEY = "(?:che+yy?|che+yy?[iu]|che+yy?andi)" // "do it": chey, cheyi, cheyandi
+    private const val VETUKU = "(?:search $CHEY|vet+h?uku|vet+h?[au]kandi|vet+h?iki pettu)" // "search for it"
+    private const val PETTU = "(?:pettu|pettandi|set $CHEY)"
+    private const val GO = "(?: ?k[iu])? (?:vell?u|vell?andi|po|pondi)"
+
+    /** The command in English letters, word by word, while remembering the words as they were said. */
+    private class Said(task: String) {
+        val words: List<String>
+        val latin: String
+
+        init {
+            val clean = task.lowercase().trim()
+                .replace('\u200C', ' ')
+                .replace(Regex("\\b([ap])\\. ?m\\.?"), "$1m")
+                .replace(Regex("[.!?,]+(?=\\s|$)"), "")
+                .replace(Regex("^(please|hey|ok) "), "").replace(Regex(" please$"), "")
+            // "youtubelo" → "youtube lo"
+            words = clean.split(Regex("\\s+")).filter { it.isNotEmpty() }.flatMap { w ->
+                val l = Telugu.word(w)
+                if (l == "youtubelo" || l == "googlelo") listOf(l.dropLast(2), "lo") else listOf(w)
+            }
+            latin = words.joinToString(" ") { Telugu.word(it) }
+        }
+
+        fun m(p: String) = Regex("^(?:$p)$").find(latin)?.groups
+
+        /** The original words of a matched part, so a Telugu search stays in Telugu. */
+        fun original(g: MatchGroup): String {
+            val from = latin.take(g.range.first).count { it == ' ' }
+            return words.drop(from).take(g.value.count { it == ' ' } + 1).joinToString(" ")
+        }
+    }
+
+    // Two jobs in one sentence need the AI
+    private fun one(s: String) = s.isNotBlank() && !Regex("\\b(and|then|chesi|mariyu)\\b").containsMatchIn(s)
 
     /** Understands a command only when ALL of it matches. Anything else goes to the AI. */
     fun parse(task: String): Quick? {
-        val t = task.lowercase().trim()
-            .replace(Regex("\\b([ap])\\. ?m\\.?"), "$1m")
-            .replace(Regex("[.!?]+$"), "")
-            .replace(Regex("^(please|hey|ok) "), "").replace(Regex(" please$"), "")
-            .replace(Regex("\\s+"), " ").trim()
-        // Two jobs in one sentence need the AI, except "open youtube and search for ..."
-        fun one(s: String) = s.isNotBlank() && !Regex("\\b(and|then|chesi)\\b").containsMatchIn(s)
-        fun m(p: String) = Regex("^(?:$p)$").find(t)?.groupValues
-
+        val said = Said(task)
+        val t = said.latin
+        val torch = "(?:torch(?: ?light)?|flash ?light|light)"
         when {
-            m("(?:turn |switch )?(?:the )?(?:torch|flash ?light)(?: light)? on|(?:turn|switch) on (?:the |my )?(?:torch|flash ?light)|(?:torch|flash ?light) on $CHEY") != null ->
+            said.m("(?:turn |switch )?(?:the )?(?:torch|flash ?light)(?: light)? on|(?:turn|switch) on (?:the |my )?(?:torch|flash ?light)|$torch on $CHEY") != null ->
                 return Quick.Torch(true)
-            m("(?:turn |switch )?(?:the )?(?:torch|flash ?light)(?: light)? off|(?:turn|switch) off (?:the |my )?(?:torch|flash ?light)|(?:torch|flash ?light) off $CHEY") != null ->
+            said.m("(?:turn |switch )?(?:the )?(?:torch|flash ?light)(?: light)? off|(?:turn|switch) off (?:the |my )?(?:torch|flash ?light)|$torch off $CHEY") != null ->
                 return Quick.Torch(false)
-            m("volume up|(?:increase|raise|turn up) (?:the )?volume|volume penchu|volume (?:increase|up) $CHEY") != null -> return Quick.Volume(1)
-            m("volume down|(?:decrease|reduce|lower|turn down) (?:the )?volume|volume tagginchu|volume (?:decrease|down) $CHEY") != null -> return Quick.Volume(-1)
-            m("mute|mute (?:the |my )?(?:phone|volume|sound)") != null -> return Quick.Volume(0)
-            m("(?:go )?home|go to (?:the )?home(?: screen)?") != null -> return Quick.Button("home")
-            m("(?:go )?back") != null -> return Quick.Button("back")
-            m("(?:open |show )?recent(?: apps|s)") != null -> return Quick.Button("recents")
-            m("(?:open|show) (?:my |the )?notifications") != null -> return Quick.Button("notifications")
-            m("(?:take )?(?:a )?screenshot|screenshot (?:tiyyi|teeyi|tiyi|$CHEY)") != null -> return Quick.Button("screenshot")
-            m("lock(?: (?:the|my))?(?: phone| screen)") != null -> return Quick.Button("lock")
-            m("(?:what(?:'s| is) )?(?:my |the )?battery(?: percentage| level)?|how much battery (?:is left|do i have|left)|battery entha undi") != null -> return Quick.Battery
-            m("what(?:'s| is) the time|what time is it|time entha") != null -> return Quick.Time
+            said.m("volume up|(?:increase|raise|turn up) (?:the )?volume|(?:volume|sound) (?:penchu|penchandi)|volume (?:increase|up) $CHEY") != null -> return Quick.Volume(1)
+            said.m("volume down|(?:decrease|reduce|lower|turn down) (?:the )?volume|(?:volume|sound) t[ah]gg?inch(?:u|andi)|volume (?:decrease|down) $CHEY") != null -> return Quick.Volume(-1)
+            said.m("mute|mute (?:the |my )?(?:phone|volume|sound)|(?:(?:phone|volume|sound) )?mute $CHEY") != null -> return Quick.Volume(0)
+            said.m("(?:go )?home|go to (?:the )?home(?: screen)?|home(?: screen)?$GO") != null -> return Quick.Button("home")
+            said.m("(?:go )?back|venakk?i (?:vell?u|vell?andi|po)|back$GO") != null -> return Quick.Button("back")
+            said.m("(?:open |show )?recent(?: apps|s)") != null -> return Quick.Button("recents")
+            said.m("(?:open|show) (?:my |the )?notifications") != null -> return Quick.Button("notifications")
+            said.m("(?:take )?(?:a )?screen ?shot|screen ?shot (?:t[ie]+yy?(?:i|andi)?|$CHEY)") != null -> return Quick.Button("screenshot")
+            said.m("lock(?: (?:the|my))?(?: phone| screen)|(?:phone|screen) lock $CHEY") != null -> return Quick.Button("lock")
+            said.m("(?:what(?:'s| is) )?(?:my |the )?battery(?: percentage| level)?|how much battery (?:is left|do i have|left)|battery enth?a(?: undi)?") != null -> return Quick.Battery
+            said.m("what(?:'s| is) the time|what time is it|time enth?a(?: ?y?a?y?y?indi)?") != null -> return Quick.Time
         }
 
-        m("(?:set |create )?(?:an? |the )?alarm (?:for |at )?(\\d{1,2})(?:[:. ](\\d{2}))? ?(am|pm)")?.let { g ->
-            val h = g[1].toInt()
-            val min = g[2].ifEmpty { "0" }.toInt()
-            return if (h in 1..12 && min < 60) Quick.Alarm(h % 12 + if (g[3] == "pm") 12 else 0, min) else null
-        }
-        (m("(?:set |start )?(?:an? )?timer (?:for |of )?(\\d{1,3}) ?(second|sec|minute|min|hour)s?")
-            ?: m("(?:set |start )?(?:an? )?(\\d{1,3}) ?-?(second|sec|minute|min|hour)s? timer"))?.let { g ->
-            val s = g[1].toInt() * when (g[2][0]) { 'h' -> 3600; 'm' -> 60; else -> 1 }
+        alarm(said)?.let { return it }
+        (said.m("(?:set |start )?(?:an? )?timer (?:for |of )?(\\d{1,3}) ?(second|sec|minute|min|hour)s?")
+            ?: said.m("(?:set |start )?(?:an? )?(\\d{1,3}) ?-?(second|sec|minute|min|hour)s? timer")
+            ?: said.m("(\\d{1,3}) (sekan|second|nimish|minute|ganta)\\w*(?: ki)? timer $PETTU"))?.let { g ->
+            val s = g[1]!!.value.toInt() * when (g[2]!!.value[0]) { 'h', 'g' -> 3600; 'm', 'n' -> 60; else -> 1 }
             return if (s in 1..86400) Quick.Timer(s) else null
         }
 
-        (m("open youtube and (?:search|look|find) (?:for )?(.+)")
-            ?: m("(?:search|look|find) (?:for )?(.+) (?:on|in) youtube")
-            ?: m("search youtube for (.+)")
-            ?: m("youtube lo (.+) (?:search $CHEY|vethuku|vetuku)"))?.let { g ->
-            return if (one(g[1])) Quick.YouTube(g[1]) else null
+        (said.m("open youtube and (?:search|look|find) (?:for )?(.+)")
+            ?: said.m("(?:search|look|find) (?:for )?(.+) (?:on|in) youtube")
+            ?: said.m("search youtube for (.+)")
+            ?: said.m("youtube (?:lo|open chesi) (.+) $VETUKU"))?.let { g ->
+            return if (one(g[1]!!.value)) Quick.YouTube(said.original(g[1]!!)) else null
         }
-        (m("(?:search|look) (?:for )?(.+) (?:on|in) google") ?: m("search google for (.+)") ?: m("google (.+)")
-            ?: m("google lo (.+) (?:search $CHEY|vethuku|vetuku)"))?.let { g ->
-            // "google maps" or "google pay" are apps, not searches
-            if (t.startsWith("google ") && !t.startsWith("google lo ") && g[1].split(" ").size < 3) return null
-            return if (one(g[1])) Quick.Google(g[1]) else null
+        (said.m("(?:search|look) (?:for )?(.+) (?:on|in) google") ?: said.m("search google for (.+)")
+            ?: said.m("google (?:lo|open chesi) (.+) $VETUKU"))?.let { g ->
+            return if (one(g[1]!!.value)) Quick.Google(said.original(g[1]!!)) else null
+        }
+        // "google maps" and "google pay open chey" are about apps, not searches
+        if (!Regex("\\bopen\\b").containsMatchIn(t)) said.m("google (.+)")?.let { g ->
+            return if (g[1]!!.value.split(" ").size >= 3 && !t.startsWith("google lo ") && one(g[1]!!.value))
+                Quick.Google(said.original(g[1]!!)) else null
         }
 
-        (m("(?:open|launch|start) (?:the |my )?(.+?)(?: app)?") ?: m("(.+?)(?: app)? open $CHEY"))?.let { g ->
-            return if (one(g[1])) Quick.OpenApp(g[1]) else null
+        (said.m("(?:open|launch|start) (?:the |my )?(.+?)(?: app)?(?: $CHEY)?")
+            ?: said.m("(.+?)(?: app)?(?: n[iu])? (?:open $CHEY|teruvu|teravandi)"))?.let { g ->
+            return if (one(g[1]!!.value)) Quick.OpenApp(said.original(g[1]!!)) else null
         }
         return null
     }
 
+    private fun alarm(said: Said): Quick? {
+        said.m("(?:set |create )?(?:an? |the )?alarm (?:for |at )?(\\d{1,2})(?:[:. ](\\d{2}))? ?(am|pm)")?.let { g ->
+            return alarmAt(g[1]!!.value.toInt(), g[2]?.value?.toInt() ?: 0, g[3]!!.value == "pm")
+        }
+        // "udayam 6 gantalaku alarm pettu"
+        said.m("(udayam|poddunn?a?|poddunne|madhyahnam|sayantram|ratri) (\\d{1,2})(?:[:. ](\\d{2}))?(?: ?gantala?ku| ?gantalaki| ?ki| ?ku)? alarm $PETTU")?.let { g ->
+            val h = g[2]!!.value.toInt()
+            val pm = when (g[1]!!.value) {
+                "madhyahnam" -> h != 11
+                "sayantram" -> true
+                "ratri" -> h in 6..11 // "ratri 2" is 2 in the morning
+                else -> false
+            }
+            return alarmAt(h, g[3]?.value?.toInt() ?: 0, pm)
+        }
+        return null
+    }
+
+    private fun alarmAt(h: Int, min: Int, pm: Boolean): Quick? =
+        if (h in 1..12 && min < 60) Quick.Alarm(h % 12 + if (pm) 12 else 0, min) else null
+
+    /**
+     * The part of a longer task that can be done at once, before the AI takes over:
+     * "open YouTube and play ..." → YouTube is already open with the results when the AI starts.
+     */
+    fun headStart(task: String): Quick? {
+        val said = Said(task)
+        (said.m("(?:open youtube and )?play (?:the )?(.+?)(?: (?:on|in) youtube)")
+            ?: said.m("open youtube and play (?:the )?(.+)")
+            ?: said.m("youtube (?:lo|open chesi) (.+?) (?:play $CHEY|pettu|pettandi)"))?.let { g ->
+            val q = g[1]!!.value
+            // "play the first video" is not something to search for
+            if (one(q) && !Regex("\\b(first|second|last|next|this|video|modati)\\b").containsMatchIn(q))
+                return Quick.YouTube(said.original(g[1]!!))
+        }
+        (said.m("(?:open|launch) (?:the |my )?(.+?)(?: app)? (?:and|then) .+")
+            ?: said.m("(.+?)(?: app)?(?: n[iu])? open chesi .+"))?.let { g ->
+            if (one(g[1]!!.value)) return Quick.OpenApp(said.original(g[1]!!))
+        }
+        return null
+    }
+
+    /** Answers in Telugu when the command was in Telugu script. */
+    fun answer(svc: DiveService, task: String, q: Quick): String? {
+        val done = run(svc, q) ?: return null
+        if (!Telugu.has(task)) return done
+        return when (q) {
+            is Quick.OpenApp -> "ఓపెన్ చేశాను."
+            is Quick.YouTube -> "యూట్యూబ్‌లో వెతికాను."
+            is Quick.Google -> "గూగుల్‌లో వెతికాను."
+            is Quick.Torch -> if (q.on) "టార్చ్ ఆన్ చేశాను." else "టార్చ్ ఆఫ్ చేశాను."
+            is Quick.Volume -> if (q.change > 0) "వాల్యూమ్ పెంచాను." else if (q.change < 0) "వాల్యూమ్ తగ్గించాను." else "మ్యూట్ చేశాను."
+            is Quick.Alarm -> "అలారం క్లాక్ యాప్‌కి పంపాను."
+            is Quick.Timer -> "టైమర్ క్లాక్ యాప్‌కి పంపాను."
+            is Quick.Button -> "చేశాను."
+            Quick.Battery -> done.filter { it.isDigit() } + " శాతం బ్యాటరీ ఉంది."
+            Quick.Time -> "ఇప్పుడు టైమ్ " + done.removePrefix("It's ")
+        }
+    }
+
     /** Does it and returns the answer, or null to hand the task to the AI after all. */
-    fun run(svc: DiveService, q: Quick): String? = try {
+    private fun run(svc: DiveService, q: Quick): String? = try {
         when (q) {
             is Quick.OpenApp -> svc.openExactApp(q.name)?.let { "Opened $it." }
             is Quick.YouTube ->

@@ -102,6 +102,32 @@ class MainActivity : Activity() {
         row.addView(startBtn, LinearLayout.LayoutParams(0, dp(52), 1f))
         col.addView(row, wide(top = 10))
 
+        // ---- Which language to listen for ----
+        val langs = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        langs.addView(text("I speak", 15f, c.soft), LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
+        val langButtons = listOf("English" to "en-IN", "తెలుగు / Teglish" to "te-IN").map { (name, code) ->
+            text(name, 15f, c.ink, bold = true).apply {
+                gravity = Gravity.CENTER
+                tag = code
+                setPadding(dp(14), 0, dp(14), 0)
+            }
+        }
+        fun showLang() {
+            val now = Prefs.get(this, Prefs.KEY_VOICE, "en-IN")
+            for (b in langButtons) {
+                val on = b.tag == now
+                b.background = if (on) pressable(c.action, 24) else pressable(c.card, 24, c.edge)
+                b.setTextColor(if (on) Color.WHITE else c.ink)
+                b.isSelected = on
+            }
+        }
+        for (b in langButtons) {
+            b.setOnClickListener { Prefs.set(this, Prefs.KEY_VOICE, b.tag as String); showLang() }
+            langs.addView(b, LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) })
+        }
+        showLang()
+        col.addView(langs, wide(top = 12))
+
         chips = LinearLayout(this)
         col.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -181,6 +207,9 @@ class MainActivity : Activity() {
         aiBox.addView(text("Model (must understand images)", 14f, c.soft), wide(top = 12))
         aiBox.addView(modelInput, wide(top = 4))
         aiBox.addView(button("Save", filled = true) { save(); toast("Saved"); refresh() }, wide(top = 12, height = 52))
+        val speedView = text("", 14f, c.soft)
+        aiBox.addView(button("Test AI speed", filled = false) { testSpeed(speedView) }, wide(top = 8, height = 52))
+        aiBox.addView(speedView, wide(top = 6))
         aiBox.visibility = View.GONE
 
         val aiHead = heading("AI settings  ▾").apply {
@@ -390,6 +419,46 @@ class MainActivity : Activity() {
         val onlyAnswered = svc.startTask(task)
         if (!onlyAnswered) moveTaskToBack(true) // get out of the way so PhoneDive can use other apps
     }
+
+    /** Times the AI models on this phone's internet and switches to a clearly faster one. */
+    private fun testSpeed(out: TextView) {
+        if (testing) return
+        save()
+        val key = Prefs.get(this, Prefs.KEY_API)
+        if (key.isBlank()) { toast("Add your AI key first"); return }
+        testing = true
+        val url = Prefs.url(this)
+        val mine = Prefs.model(this)
+        val others = when {
+            url.contains("googleapis.com") -> listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+            url.contains("openrouter.ai") -> listOf("google/gemini-3.5-flash-lite", "google/gemini-3.1-flash-lite")
+            else -> emptyList()
+        }
+        out.text = "Testing… this takes up to a minute."
+        Thread {
+            val times = (listOf(mine) + others).distinct().map { it to LlmClient.timeOne(url, key, it) }
+            ui.post {
+                testing = false
+                val lines = times.joinToString("\n") { (m, ms) ->
+                    if (ms == null) "$m: didn't answer" else "$m: %.1f seconds per step".format(ms / 1000.0)
+                }
+                val now = times.first().second
+                val best = times.filter { it.second != null }.minByOrNull { it.second!! }
+                val better = best != null && best.first != mine && (now == null || best.second!! < now * 0.75)
+                if (better) {
+                    modelInput.setText(best!!.first)
+                    save()
+                }
+                out.text = lines + "\n" + when {
+                    best == null -> "None of them answered. Check your key and internet, or wait a minute."
+                    better -> "Switched to ${best.first}, the fastest one."
+                    else -> "You're already using the best choice."
+                }
+            }
+        }.start()
+    }
+
+    private var testing = false
 
     private fun save() {
         Prefs.saveAi(this, keyInput.text.toString(), urlInput.text.toString(), modelInput.text.toString())

@@ -16,6 +16,7 @@ object Prefs {
     const val KEY_BUBBLE_Y = "bubble_y"
     const val KEY_HANDS_FREE = "hands_free" // "1" = always listening for "Dive …"
     const val KEY_SPEAK = "speak"           // "1" = say the answer out loud
+    const val KEY_VOICE = "voice_language" // "en-IN" or "te-IN"
     const val KEY_STATS = "last_stats"     // how long the last task took
     const val KEY_LAST = "last_result"     // last task / result, shown in the app
 

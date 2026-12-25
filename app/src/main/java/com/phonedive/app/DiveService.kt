@@ -194,7 +194,7 @@ class DiveService : AccessibilityService() {
         val task = Prefs.expand(this, said) // your own shortcuts
         // Simple things are done right here, without the AI
         val quick = QuickCommands.parse(task)
-        val answer = quick?.let { QuickCommands.run(this, it) }
+        val answer = quick?.let { QuickCommands.answer(this, task, it) }
         if (answer != null) {
             agent = null
             hush()
@@ -206,7 +206,17 @@ class DiveService : AccessibilityService() {
         }
         // Remember the last task for a few minutes, so "now play the first one" makes sense
         val recent = lastTask.isNotBlank() && SystemClock.elapsedRealtime() - lastEnded < 5 * 60_000L
-        val a = DiveAgent(this, task, if (recent) "$lastTask → $lastResult" else "")
+        // Open the app (or the search) right now, so the AI starts on the right screen
+        val begun = QuickCommands.headStart(task)?.takeIf { canDo(it) }?.let { q ->
+            QuickCommands.answer(this, task, q)?.let {
+                when (q) {
+                    is Quick.YouTube -> "Opened YouTube search results for \"${q.query}\""
+                    is Quick.OpenApp -> "Opened the app ${q.name}"
+                    else -> null
+                }
+            }
+        }.orEmpty()
+        val a = DiveAgent(this, task, if (recent) "$lastTask → $lastResult" else "", begun)
         agent = a
         main.post { hush(); stopListening() } // don't talk or listen while working
         Prefs.set(this, Prefs.KEY_LAST, "▶ $task")
@@ -214,6 +224,9 @@ class DiveService : AccessibilityService() {
         a.start()
         return false
     }
+
+    /** False when a command names an app that isn't on this phone. */
+    private fun canDo(q: Quick) = q !is Quick.OpenApp || findApp(q.name) != null
 
     fun stopTask() {
         answerConfirm(false)
@@ -705,6 +718,7 @@ class DiveService : AccessibilityService() {
         if (direct) {
             hush()
             LlmClient.warmUp(Prefs.url(this))
+            Thread { try { launchableApps() } catch (_: Exception) {} }.start()
         }
         stopListening()
         directMode = direct
@@ -721,12 +735,26 @@ class DiveService : AccessibilityService() {
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() = muteBeep()
-            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (!directMode) return
+                val said = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim().orEmpty()
+                if (said.isEmpty() || said == partial) return
+                partial = said
+                main.removeCallbacks(saidEnough)
+                // Google waits a while to be sure you've finished. A complete command needs less.
+                val q = QuickCommands.parse(stripWake(said))
+                main.postDelayed(saidEnough, if (q != null && canDo(q) && q !is Quick.YouTube && q !is Quick.Google) 700L else 1500L)
+            }
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onResults(results: Bundle?) {
-                val said = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()?.trim().orEmpty()
+                val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                    .map { it.trim() }.filter { it.isNotEmpty() }
+                // Google offers several guesses: prefer one that is a command this phone can do
+                val said = (if (directMode) heard.firstOrNull { h ->
+                    QuickCommands.parse(stripWake(h))?.let { canDo(it) } == true
+                } else null) ?: heard.firstOrNull().orEmpty()
                 val wasDirect = directMode
                 stopListening()
                 if (wasDirect) {
@@ -770,6 +798,8 @@ class DiveService : AccessibilityService() {
                 when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
                     SpeechRecognizer.ERROR_CLIENT -> setBubbleState(Mood.IDLE)
+                    12, 13 -> flash(Mood.ERROR, "Google's voice service doesn't have this language. " +
+                        "Update the Google app, or choose English in PhoneDive.")
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                         flash(Mood.ERROR, "Allow the microphone for PhoneDive")
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
@@ -783,8 +813,15 @@ class DiveService : AccessibilityService() {
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, direct)
             .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+        if (direct) {
+            // Telugu mode also understands the English words people mix in
+            val lang = Prefs.get(this, Prefs.KEY_VOICE, "en-IN")
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
+        }
         if (direct) setBubbleState(Mood.LISTENING)
         muteBeep()
         try {
@@ -796,6 +833,16 @@ class DiveService : AccessibilityService() {
         }
     }
 
+    // What you've said so far, and what to do when you've clearly finished
+    private var partial = ""
+    private val saidEnough = Runnable {
+        val said = partial
+        if (listening && directMode && said.isNotEmpty()) {
+            stopListening()
+            startTask(stripWake(said))
+        }
+    }
+
     private fun stripWake(text: String): String {
         val c = commandAfterWake(text)
         return if (!c.isNullOrEmpty() && wake.find(text)?.range?.first == 0) c else text
@@ -804,6 +851,8 @@ class DiveService : AccessibilityService() {
     /** Stops listening but keeps the listener for next time (recreating it each time breaks MIUI). */
     private fun stopListening() {
         stopWakeWord()
+        main.removeCallbacks(saidEnough)
+        partial = ""
         if (listening) {
             try { recognizer?.cancel() } catch (_: Exception) {}
         }
@@ -1158,22 +1207,40 @@ class DiveService : AccessibilityService() {
         else "Enter isn't supported here; tap the search/send button instead."
     }
 
+    @Volatile private var appsCache: List<Pair<String, String>> = emptyList()
+    @Volatile private var appsCachedAt = 0L
+
+    /** Label to package. Reading the labels is slow, so the list is kept for a few minutes. */
     fun launchableApps(): List<Pair<String, String>> {
+        if (appsCache.isNotEmpty() && SystemClock.elapsedRealtime() - appsCachedAt < 5 * 60_000L) return appsCache
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION")
-        return packageManager.queryIntentActivities(i, 0)
+        val apps = packageManager.queryIntentActivities(i, 0)
             .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
             .filter { it.second != packageName }
             .distinctBy { it.second }
             .sortedBy { it.first.lowercase() }
+        appsCache = apps
+        appsCachedAt = SystemClock.elapsedRealtime()
+        return apps
     }
 
-    /** Opens an app only if the name matches exactly; returns its real name. */
-    fun openExactApp(name: String): String? {
+    /** The installed app with this name (label to package), or null when it isn't certain which one is meant. */
+    fun findApp(name: String): Pair<String, String>? {
         fun plain(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
-        val want = when (val p = plain(name)) { "insta" -> "instagram"; "yt" -> "youtube"; "googleplay" -> "playstore"; else -> p }
+        val latin = name.split(" ").joinToString("") { Telugu.word(it) }
+        val want = when (val p = plain(latin)) { "insta" -> "instagram"; "yt" -> "youtube"; "googleplay" -> "playstore"; else -> p }
         if (want.isEmpty()) return null
-        val hit = launchableApps().firstOrNull { plain(it.first) == want } ?: return null
+        val apps = launchableApps()
+        apps.firstOrNull { plain(it.first) == want }?.let { return it }
+        // Names in Telugu script are compared by sound, and only accepted when exactly one app fits
+        val sound = Telugu.skeleton(name)
+        if (sound.length < 3) return null
+        return apps.filter { (Telugu.has(name) || Telugu.has(it.first)) && Telugu.skeleton(it.first) == sound }.singleOrNull()
+    }
+
+    fun openExactApp(name: String): String? {
+        val hit = findApp(name) ?: return null
         val i = packageManager.getLaunchIntentForPackage(hit.second) ?: return null
         startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
         return hit.first
@@ -1185,6 +1252,7 @@ class DiveService : AccessibilityService() {
         val apps = launchableApps()
         val hit = apps.firstOrNull { it.first.lowercase() == q }
             ?: apps.firstOrNull { it.first.lowercase().contains(q) }
+            ?: findApp(name)
             ?: apps.firstOrNull { it.second.lowercase().contains(q) }
             ?: return false
         val intent = packageManager.getLaunchIntentForPackage(hit.second) ?: return false

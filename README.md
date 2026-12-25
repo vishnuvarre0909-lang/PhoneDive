@@ -28,6 +28,8 @@ looks at your screen, then taps, types and scrolls in your other apps until the 
 | Green, smiling | Done |
 | Grey | Something went wrong (open the app to see what) |
 
+Under the task box, choose **English** or **తెలుగు / Teglish** as the language you speak.
+
 Simple commands (open an app, torch, volume, alarms, timers, YouTube or Google search, battery) run on the
 phone at once, without the AI. You can also save your own shortcuts, like "study mode", in the app.
 
@@ -72,6 +74,7 @@ app/src/main/java/com/phonedive/app/
   MainActivity.kt   – home screen: setup steps, task box, settings
   Parachute.kt      – draws the parachute and its moods
   WakeWord.kt       – hears "Dive" on the phone itself (Vosk, offline)
+  Telugu.kt         – reads Telugu script by sound
   QuickCommands.kt  – simple commands that need no AI
   DiveTile.kt       – quick settings tile
   DiveService.kt    – accessibility service: screenshot, read screen, tap/type/scroll, overlay

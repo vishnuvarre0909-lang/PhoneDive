@@ -11,8 +11,8 @@ android {
         applicationId = "com.phonedive.app"
         minSdk = 30          // Android 11+: needed for accessibility screenshots
         targetSdk = 34
-        versionCode = 11
-        versionName = "2.2.1"
+        versionCode = 12
+        versionName = "2.3"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 

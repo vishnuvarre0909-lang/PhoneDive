@@ -36,6 +36,24 @@ object LlmClient {
     /** A hiccup on the AI service's side; trying again usually works. */
     class Busy(msg: String) : IOException(msg)
 
+    /** How long one typical step takes with [model], in ms, or null if it can't be used with this key. */
+    fun timeOne(baseUrl: String, key: String, model: String): Long? {
+        val screen = (1..60).joinToString("\n") { "[$it] button \"Menu item number $it\" at (${it * 7},${it * 15})" }
+        var best: Long? = null
+        repeat(2) {
+            val t = System.nanoTime()
+            try {
+                chat(baseUrl, key, model, "You operate a phone. Reply with one JSON object only.",
+                    "TASK: open menu item number 7\nOn-screen elements:\n$screen\n" +
+                        "Reply like {\"thought\":\"short\",\"action\":\"tap\",\"element\":1}", null)
+                val ms = (System.nanoTime() - t) / 1_000_000
+                best = minOf(best ?: ms, ms)
+            } catch (_: Exception) {
+            }
+        }
+        return best
+    }
+
     /** Drops the request in progress, so Stop works at once. */
     fun abort() {
         val c = current ?: return
