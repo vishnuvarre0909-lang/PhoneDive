@@ -53,7 +53,8 @@ object Telugu {
         "byak" to "back", "myut" to "mute", "skrin" to "screen", "shat" to "shot", "skrinshat" to "screenshot",
         "skrinshot" to "screenshot", "flashlait" to "flashlight", "lak" to "lock", "fon" to "phone", "yap" to "app",
         "ple" to "play", "plis" to "please", "krom" to "chrome", "jimeyil" to "gmail", "jimail" to "gmail",
-        "jimel" to "gmail", "saund" to "sound"
+        "jimel" to "gmail", "saund" to "sound", "taip" to "type", "nots" to "notes", "not" to "note",
+        "notpyad" to "notepad", "pyad" to "pad", "notpad" to "notepad", "stap" to "stop"
     )
 
     fun word(w: String): String {

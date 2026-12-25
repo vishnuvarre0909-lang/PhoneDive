@@ -112,7 +112,7 @@ class DiveService : AccessibilityService() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
             when (i?.action) {
-                Intent.ACTION_SCREEN_OFF -> { screenOn = false; stopListening() }
+                Intent.ACTION_SCREEN_OFF -> { screenOn = false; endDictation(); stopListening() }
                 // Without a lock (or still unlocked), Android sends only SCREEN_ON
                 Intent.ACTION_SCREEN_ON -> if (!isLocked()) { screenOn = true; resumeHandsFree() }
                 Intent.ACTION_USER_PRESENT -> { screenOn = true; resumeHandsFree() } // unlocked
@@ -204,13 +204,20 @@ class DiveService : AccessibilityService() {
     val isRunning: Boolean get() = agent?.isAlive == true
 
     /** Returns true if it only answered a question, so the app can stay open to show it. */
-    fun startTask(said: String): Boolean {
+    fun startTask(said: String, needsAi: Boolean = false): Boolean {
         agent?.cancel()
+        dictation = null
         Prefs.addRecent(this, said)
         Prefs.set(this, Prefs.KEY_STATS, "")
         val task = Prefs.expand(this, said) // your own shortcuts
         // Simple things are done right here, without the AI
-        val quick = QuickCommands.parse(task)
+        val quick = if (needsAi) null else QuickCommands.parse(task)
+        if (quick is Quick.Note) {
+            agent = null
+            quickTask = task
+            main.post { hush(); if (quick.text.isEmpty()) startDictation(quick.here) else writeNote(quick.text) }
+            return false
+        }
         val answer = quick?.let { QuickCommands.answer(this, task, it) }
         main.post { hideOverlay() } // an answer that is still showing
         if (answer != null) {
@@ -225,7 +232,7 @@ class DiveService : AccessibilityService() {
         // Remember the last task for a few minutes, so "now play the first one" makes sense
         val recent = lastTask.isNotBlank() && SystemClock.elapsedRealtime() - lastEnded < 5 * 60_000L
         // Open the app (or the search) right now, so the AI starts on the right screen
-        val begun = QuickCommands.headStart(task)?.takeIf { canDo(it) }?.let { q ->
+        val begun = (if (needsAi) null else QuickCommands.headStart(task))?.takeIf { canDo(it) }?.let { q ->
             QuickCommands.answer(this, task, q)?.let {
                 when (q) {
                     is Quick.YouTube -> "Opened YouTube search results for \"${q.query}\""
@@ -250,6 +257,135 @@ class DiveService : AccessibilityService() {
         answerConfirm(false)
         agent?.cancel()
     }
+
+    // ---------------- Writing down what you say ----------------
+    // Keeps listening, sentence after sentence, until "stop typing", a tap, or a long silence.
+
+    private enum class Dictation { NOTE, BOX }
+    @Volatile private var dictation: Dictation? = null
+    private val dictated = StringBuilder()
+    private var silences = 0
+
+    private fun focusedBox(): AccessibilityNodeInfo? = try {
+        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable && !it.isPassword && it.packageName != packageName }
+    } catch (_: Exception) { null }
+
+    /** [here]: type into the text box that is open now, if there is one. Otherwise make a note. */
+    private fun startDictation(here: Boolean) {
+        val box = here && focusedBox() != null
+        if (!box) {
+            val app = notesApp()
+            if (app == null) { finish(NO_NOTES); return }
+            openExactApp(app.first)
+        }
+        dictation = if (box) Dictation.BOX else Dictation.NOTE
+        dictated.clear()
+        silences = 0
+        showDictation("")
+        listenOn()
+    }
+
+    private fun listenOn() {
+        if (dictation == null) return
+        startListening(direct = true)
+        if (!listening) { dictation = null; hideOverlay() } // no microphone: startListening said why
+    }
+
+    private fun showDictation(now: String) {
+        val words = (dictated.toString() + " " + now).trim()
+        main.removeCallbacks(cardOver)
+        allowBtn?.visibility = View.GONE
+        stopBtn?.text = "Done"
+        statusText?.text = if (words.isEmpty()) "🎤 Speak now. Say \"stop typing\" or tap Done to finish."
+            else if (words.length > 200) "…" + words.takeLast(200) else words
+        showOverlay()
+    }
+
+    private fun addDictated(said: String) {
+        val (words, stop) = QuickCommands.untilStop(said)
+        if (words.isNotEmpty()) {
+            silences = 0
+            if (dictated.isNotEmpty()) dictated.append(' ')
+            dictated.append(words)
+            if (dictation == Dictation.BOX) {
+                val box = focusedBox()
+                val old = if (box == null || box.isShowingHintText) "" else box.text?.toString().orEmpty()
+                if (box == null || !typeInto(box, if (old.isBlank()) words else "$old $words").startsWith("Typed")) {
+                    dictation = null
+                    finish("The text box closed, so I stopped typing.")
+                    return
+                }
+            }
+        } else if (!stop && ++silences >= 2) { endDictation(); return }
+        if (stop) endDictation() else {
+            showDictation("")
+            main.postDelayed({ listenOn() }, 120)
+        }
+    }
+
+    private fun endDictation() {
+        val mode = dictation ?: return
+        // Tapped Done in the middle of a sentence: keep those words too
+        val rest = QuickCommands.untilStop(partial).first
+        stopListening()
+        if (rest.isNotEmpty()) {
+            if (mode == Dictation.BOX) focusedBox()?.let { b ->
+                val old = if (b.isShowingHintText) "" else b.text?.toString().orEmpty()
+                typeInto(b, "$old $rest".trim())
+            }
+            dictated.append(' ').append(rest)
+        }
+        dictation = null
+        hideOverlay()
+        val text = dictated.toString().trim()
+        when {
+            text.isEmpty() -> finish("I didn't hear anything to write.")
+            mode == Dictation.BOX -> finish("✅ Typed what you said.")
+            else -> writeNote(text)
+        }
+    }
+
+    /** The phone's notes app (label to package). */
+    private fun notesApp(): Pair<String, String>? = findNotes() ?: run {
+        appsCachedAt = 0L // it may have been installed just now
+        appsCache = emptyList()
+        findNotes()
+    }
+
+    private fun findNotes(): Pair<String, String>? {
+        val apps = launchableApps()
+        val known = listOf("com.samsung.android.app.notes", "com.miui.notes", "com.coloros.note", "com.oneplus.note",
+            "com.android.notes", "com.google.android.keep", "com.motorola.notes", "com.microsoft.office.onenote")
+        return known.firstNotNullOfOrNull { k -> apps.firstOrNull { it.second == k } }
+            ?: apps.firstOrNull { Regex("(?:^|.* )(?:notes?|note ?pad|notebook|memo)(?: .*|$)").matches(it.first.lowercase()) }
+    }
+
+    /** Hands the words to the notes app as a new note; if it can't take them, the AI types them in. */
+    private fun writeNote(text: String) {
+        stopListening()
+        val app = notesApp()
+        if (app == null) { finish(NO_NOTES); return }
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).setPackage(app.second)
+        val to = packageManager.queryIntentActivities(send, 0).firstOrNull()?.activityInfo
+        val sent = to != null && try {
+            open(send.setClassName(to.packageName, to.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
+        } catch (_: Exception) { false }
+        if (!sent) {
+            startTask("Open the app ${app.first}, make a new note and type exactly this into it: $text", needsAi = true)
+            return
+        }
+        Prefs.set(this, Prefs.KEY_STATS, "Done on your phone, without AI")
+        Thread({
+            settleOpened()
+            // Some notes apps show the note first and wait for "Save"
+            readScreen().firstOrNull { it.node.packageName == app.second && it.node.isClickable &&
+                it.label.trim().lowercase() in setOf("save", "సేవ్", "సేవ్ చేయి") }
+                ?.node?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            finish("✅ Put your note in ${app.first}.")
+        }, "Note").start()
+    }
+
+    private val NO_NOTES = "There's no notes app on this phone. Install one, like Google Keep, from the Play Store."
 
     // ---------------- The parachute guide ----------------
     // Stays on screen as long as PhoneDive's accessibility service is on.
@@ -604,7 +740,7 @@ class DiveService : AccessibilityService() {
     private fun onBubbleTap() {
         when (bubbleState) {
             Mood.THINKING, Mood.ACTING -> if (isRunning) stopTask() else setBubbleState(Mood.IDLE)
-            Mood.LISTENING -> {
+            Mood.LISTENING -> if (dictation != null) endDictation() else {
                 stopListening()
                 setBubbleState(Mood.IDLE)
                 resumeHandsFree()
@@ -626,9 +762,9 @@ class DiveService : AccessibilityService() {
     }
 
     private fun resumeHandsFree() {
-        if (!handsFree || !screenOn || isRunning || listening || speaking || wakeWord != null) return
+        if (!handsFree || !screenOn || isRunning || listening || speaking || dictation != null || wakeWord != null) return
         main.postDelayed({
-            if (!handsFree || !screenOn || isRunning || listening || speaking || wakeWord != null) return@postDelayed
+            if (!handsFree || !screenOn || isRunning || listening || speaking || dictation != null || wakeWord != null) return@postDelayed
             if (wakeWorks && WakeWord.isBundled(this)) startWakeWord() else startListening(direct = false)
         }, 250)
     }
@@ -764,7 +900,8 @@ class DiveService : AccessibilityService() {
                 val said = joined(now)
                 if (said == partial) return
                 partial = said
-                patience = QuickCommands.patience(stripWake(said))
+                if (dictation != null) showDictation(said)
+                patience = if (dictation != null) 3000L else QuickCommands.patience(stripWake(said))
                 waitForMore()
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -779,6 +916,7 @@ class DiveService : AccessibilityService() {
                 } else null) ?: heard.firstOrNull().orEmpty()
                 val wasDirect = directMode
                 stopListening()
+                if (dictation != null) { addDictated(heard.firstOrNull().orEmpty()); return }
                 if (wasDirect) {
                     when {
                         said.isBlank() && before.isEmpty() -> { setBubbleState(Mood.IDLE); resumeHandsFree() }
@@ -801,7 +939,14 @@ class DiveService : AccessibilityService() {
             override fun onError(error: Int) {
                 val wasDirect = directMode
                 val before = heardBefore
+                val unfinished = partial
                 stopListening()
+                if (dictation != null) {
+                    if (error == 11 || error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) resetRecognizer()
+                    if (unfinished.isEmpty() && error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) silences++
+                    addDictated(unfinished)
+                    return
+                }
                 if (wasDirect && before.isNotEmpty()) { // nothing more was said
                     if (error == 11 || error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) resetRecognizer()
                     startTask(stripWake(before))
@@ -884,7 +1029,10 @@ class DiveService : AccessibilityService() {
 
     private val saidEnough = Runnable {
         val said = partial
-        if (listening && directMode && said.isNotEmpty()) {
+        if (listening && directMode && said.isNotEmpty() && dictation != null) {
+            stopListening()
+            addDictated(said)
+        } else if (listening && directMode && said.isNotEmpty()) {
             stopListening()
             startTask(stripWake(said))
         }
@@ -1058,6 +1206,7 @@ class DiveService : AccessibilityService() {
         "\\b(?:enti|enta|entha|emundi|chaduvu)\\b|ఏంటి|ఎంత|ఏముంది|ఏమి|చదువు", RegexOption.IGNORE_CASE)
 
     private fun onStopPressed() {
+        if (dictation != null) { endDictation(); return }
         if (confirmLatch != null) answerConfirm(false)
         agent?.cancel()
         hideOverlay()
@@ -1342,6 +1491,7 @@ class DiveService : AccessibilityService() {
         if (want.isEmpty()) return null
         val apps = launchableApps()
         apps.firstOrNull { plain(it.first) == want }?.let { return it }
+        if (want in setOf("notepad", "notes", "note", "mynotes", "mynotepad")) return notesApp()
         // Names in Telugu script are compared by sound, and only accepted when exactly one app fits
         val sound = Telugu.skeleton(name)
         if (sound.length < 3) return null

@@ -22,6 +22,8 @@ sealed class Quick {
     data class Alarm(val hour: Int, val minute: Int, val tomorrow: Boolean = false) : Quick()
     data class Timer(val seconds: Int) : Quick()
     data class Button(val which: String) : Quick() // home, back, recents, notifications, screenshot, lock
+    /** A note with [text], or "" to write down what is said next ([here] = in the text box that is open now). */
+    data class Note(val text: String, val here: Boolean = false) : Quick()
     object Battery : Quick()
     object Time : Quick()
 }
@@ -88,6 +90,7 @@ object QuickCommands {
         }
 
         alarm(said)?.let { return it }
+        note(task, said)?.let { return it }
         (said.m("(?:set |start )?(?:an? )?timer (?:for |of )?(\\d{1,3}) ?(second|sec|minute|min|hour)s?")
             ?: said.m("(?:set |start )?(?:an? )?(\\d{1,3}) ?-?(second|sec|minute|min|hour)s? timer")
             ?: said.m("(\\d{1,3}) (sekan|second|nimish|minute|ganta)\\w*(?: ki)? timer $PETTU"))?.let { g ->
@@ -116,6 +119,41 @@ object QuickCommands {
             return if (one(g[1]!!.value)) Quick.OpenApp(said.original(g[1]!!)) else null
         }
         return null
+    }
+
+    private const val PAD = "(?:my |the |a |an? new )?(?:note ?pad|notes?|google keep|keep notes?|keep|memo)(?: app)?"
+    private const val WRITE = "(?:type|write|note|rayi|rayandi|rasuko|rayu)(?: down)?"
+    private const val MY_WORDS = "(?:the words |the thing |things )?(?:what ?ever|what|that|which|everything|all)? ?(?:i am|i'm|im|i) (?:telling|tell|saying|say|speaking|speak|talking|going to say)(?: (?:now|to you|you|here|in it|in that))*"
+    private const val NENU = "(?:nenu |nen )?(?:chep+edi|chep+indi|chep+ina(?:di|vi)?|che[bp]+utunn?a?di|chept[hu]*unn?a?di|matladedi)"
+
+    /** "Open notepad and type what I say", "open notes and type buy milk". */
+    private fun note(task: String, said: Said): Quick? {
+        val t = said.latin
+        if (said.m("(?:open |start )?(?:up )?$PAD,? (?:and |then )*(?:start )?$WRITE $MY_WORDS") != null ||
+            said.m("(?:open |start )?$PAD(?: lo| open chesi)? $NENU $WRITE(?: $CHEY)?") != null ||
+            said.m("(?:take|make|write|start|create|open)(?: down)? (?:a |an? new )?(?:note|notes)|new note|note $WRITE") != null && t != "open notes" && t != "open note")
+            return Quick.Note("")
+        if (said.m("(?:start )?$WRITE $MY_WORDS|start (?:typing|dictation|writing)") != null ||
+            said.m("$NENU $WRITE(?: $CHEY)?") != null) return Quick.Note("", here = true)
+        val g = said.m("(?:open |start )?(?:up )?$PAD,? (?:and |then )*(?:type|write|note|add)(?: down)?(?: that| this)? (.+)")
+            ?: said.m("(?:write|make|take|add|create)(?: down)? (?:a |an? new )?note(?: that| saying| to| about| and (?:type|write))? (.+)")
+            ?: said.m("note down(?: that| this)? (.+)") ?: return null
+        val text = g[1]!!.value
+        // "…and send it to Ravi" is more than a note
+        if (Regex("\\b(?:and|then) (?:then )?(?:send|share|open|call|set|close|go|delete|post|forward|play)\\b").containsMatchIn(text)) return null
+        // Taken from what was really said, to keep the capital letters and commas
+        val raw = task.trim().split(Regex("\\s+")).let { if (it.last().trim('.', '!').equals("please", true)) it.dropLast(1) else it }
+        return Quick.Note(raw.takeLast(text.split(" ").size).joinToString(" ").replaceFirstChar { it.uppercase() })
+    }
+
+    private val STOP = Regex("^(?:(?:ok |okay )?(?:stop|stop it|stop now|that's all|that is all|i am done|i'm done|aapu|apu|apeyi|apandi|chalu|stap))$")
+    private val STOP_END = Regex("(?:^|[ ,.])(?:stop typing|stop writing|stop listening|that's all|that is all|స్టాప్ టైపింగ్)[ .!]*$", RegexOption.IGNORE_CASE)
+
+    /** While writing down speech: the words without a closing "stop typing", and whether it was said. */
+    fun untilStop(words: String): Pair<String, Boolean> = when {
+        STOP.matches(Said(words).latin) -> "" to true
+        STOP_END.containsMatchIn(words) -> words.replace(STOP_END, "").trim() to true
+        else -> words.trim() to false
     }
 
     private val TOMORROW = Regex("\\b(?:for |on )?(?:tomorrow|repu)\\b")
@@ -164,7 +202,7 @@ object QuickCommands {
 
     /** True when the sentence clearly isn't finished yet: "open WhatsApp and…", "set an alarm for…". */
     fun unfinished(task: String): Boolean = parse(task) == null &&
-        Regex("(?:^| )(?:and|then|to|for|with|the|an?|at|of|my|please|chesi|lo|k[iu]|mariyu|alarm|timer|open|play|search|send|message|call)$")
+        Regex("(?:^| )(?:and|then|to|for|with|the|an?|at|of|my|please|chesi|lo|k[iu]|mariyu|alarm|timer|open|play|search|send|message|call|type|write|note down|add|saying|that)$")
             .containsMatchIn(Said(task).latin)
 
     /** How long to stay quiet before a command counts as finished. */
@@ -172,6 +210,7 @@ object QuickCommands {
         null -> if (unfinished(task)) 4000L else 2200L
         // These often go on: "open WhatsApp… and message Amma"
         is Quick.OpenApp, is Quick.YouTube, is Quick.Google -> 1900L
+        is Quick.Note -> if ((parse(task) as Quick.Note).text.isEmpty()) 1200L else 2500L
         else -> 1200L
     }
 
@@ -211,7 +250,7 @@ object QuickCommands {
             is Quick.Volume -> if (q.change > 0) "వాల్యూమ్ పెంచాను." else if (q.change < 0) "వాల్యూమ్ తగ్గించాను." else "మ్యూట్ చేశాను."
             is Quick.Alarm -> "అలారం క్లాక్ యాప్‌కి పంపాను."
             is Quick.Timer -> "టైమర్ క్లాక్ యాప్‌కి పంపాను."
-            is Quick.Button -> "చేశాను."
+            is Quick.Button, is Quick.Note -> "చేశాను."
             Quick.Battery -> done.filter { it.isDigit() } + " శాతం బ్యాటరీ ఉంది."
             Quick.Time -> "ఇప్పుడు టైమ్ " + done.removePrefix("It's ")
         }
@@ -228,6 +267,7 @@ object QuickCommands {
                 if (svc.openUri("https://www.google.com/search?q=" + Uri.encode(q.query)))
                     "Searched Google for ${q.query}." else null
             is Quick.Torch -> torch(svc, q.on)
+            is Quick.Note -> null // DiveService does these itself
             is Quick.Volume -> {
                 val am = svc.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 val how = when (q.change) {
@@ -244,7 +284,7 @@ object QuickCommands {
                 // A clock app rings at the next 7:00. If that is still today, "tomorrow" needs the AI
                 val now = java.util.Calendar.getInstance()
                 val passed = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE) >= q.hour * 60 + q.minute
-                if (q.tomorrow && !passed) return null
+                if (q.tomorrow && !passed) null else {
                 svc.startActivity(Intent(AlarmClock.ACTION_SET_ALARM)
                     .putExtra(AlarmClock.EXTRA_HOUR, q.hour)
                     .putExtra(AlarmClock.EXTRA_MINUTES, q.minute)
@@ -252,6 +292,7 @@ object QuickCommands {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 val h = if (q.hour % 12 == 0) 12 else q.hour % 12
                 "Sent the alarm for %d:%02d %s to your clock app.".format(h, q.minute, if (q.hour < 12) "AM" else "PM")
+                }
             }
             is Quick.Timer -> {
                 svc.startActivity(Intent(AlarmClock.ACTION_SET_TIMER)
