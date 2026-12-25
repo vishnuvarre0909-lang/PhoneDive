@@ -152,8 +152,8 @@ object LlmClient {
         return when (code) {
             401, 403 -> "Your API key was refused. Check it in PhoneDive → AI settings."
             402 -> "Your AI account is out of credits."
-            404 -> "This model isn't available anymore. Open PhoneDive → AI settings and pick another " +
-                "vision model (for example google/gemini-3.8-flash)."
+            404 -> "This model isn't available. Check the Server and Model in PhoneDive → AI settings " +
+                "(for Gemini, the model is ${Prefs.DEF_MODEL})."
             else -> "AI server error $code" + if (serverMsg.isNotBlank()) ": ${serverMsg.take(200)}" else ""
         }
     }

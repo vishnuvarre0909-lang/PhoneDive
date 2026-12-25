@@ -68,6 +68,7 @@ class MainActivity : Activity() {
         val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
         c = Colors(night)
+        Prefs.updateDefaults(this)
 
         val col = column().apply { setPadding(dp(20), dp(20), dp(20), dp(32)) }
 
@@ -159,13 +160,13 @@ class MainActivity : Activity() {
 
         // ---- AI settings, folded away once they work ----
         aiBox = column()
-        keyInput = field("Paste your API key").apply {
+        keyInput = field("Paste your Gemini API key").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(Prefs.get(this@MainActivity, Prefs.KEY_API))
         }
         urlInput = field(Prefs.DEF_URL).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setText(Prefs.get(this@MainActivity, Prefs.KEY_URL, Prefs.DEF_URL))
+            setText(Prefs.url(this@MainActivity))
         }
         modelInput = field(Prefs.DEF_MODEL).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -173,6 +174,8 @@ class MainActivity : Activity() {
         }
         aiBox.addView(text("API key (stored only on this phone)", 14f, c.soft), wide(top = 8))
         aiBox.addView(keyInput, wide(top = 4))
+        aiBox.addView(text("The two boxes below are already filled in for Gemini. Change them only for another AI service.",
+            14f, c.soft), wide(top = 12))
         aiBox.addView(text("Server (any OpenAI-compatible address)", 14f, c.soft), wide(top = 12))
         aiBox.addView(urlInput, wide(top = 4))
         aiBox.addView(text("Model (must understand images)", 14f, c.soft), wide(top = 12))
@@ -319,7 +322,7 @@ class MainActivity : Activity() {
     /** Only the steps that are still missing. */
     private fun buildSetup(key: Boolean, on: Boolean) {
         setupBox.removeAllViews()
-        if (!key) step("Add your AI key", "A Google Gemini or OpenRouter key works.", "Add key") {
+        if (!key) step("Add your AI key", "Get a free Gemini key at aistudio.google.com/apikey, then paste it here.", "Add key") {
             showAi(true)
             scroll.post { scroll.smoothScrollTo(0, aiHeading.top) }
             keyInput.requestFocus()
@@ -389,9 +392,10 @@ class MainActivity : Activity() {
     }
 
     private fun save() {
-        Prefs.set(this, Prefs.KEY_API, keyInput.text.toString().trim())
-        Prefs.set(this, Prefs.KEY_URL, urlInput.text.toString().trim().ifEmpty { Prefs.DEF_URL })
-        Prefs.set(this, Prefs.KEY_MODEL, modelInput.text.toString().trim().ifEmpty { Prefs.DEF_MODEL })
+        Prefs.saveAi(this, keyInput.text.toString(), urlInput.text.toString(), modelInput.text.toString())
+        // Show what was really saved, in case the server was matched to the key
+        if (urlInput.text.toString() != Prefs.url(this)) urlInput.setText(Prefs.url(this))
+        if (modelInput.text.toString() != Prefs.model(this)) modelInput.setText(Prefs.model(this))
     }
 
     // ---------------- Building blocks ----------------

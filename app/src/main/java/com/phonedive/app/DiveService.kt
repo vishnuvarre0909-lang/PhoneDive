@@ -704,7 +704,7 @@ class DiveService : AccessibilityService() {
         }
         if (direct) {
             hush()
-            LlmClient.warmUp(Prefs.get(this, Prefs.KEY_URL, Prefs.DEF_URL))
+            LlmClient.warmUp(Prefs.url(this))
         }
         stopListening()
         directMode = direct

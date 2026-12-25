@@ -51,9 +51,9 @@ five minutes, so you can follow up with "now play the first one". There is a qui
 
 1. Install `app-debug.apk` and allow "Install unknown apps" if Android asks.
 2. Open PhoneDive and enter your settings under **AI settings**:
-   - **API key:** an [OpenRouter](https://openrouter.ai) key works out of the box.
-   - **Server URL:** `https://openrouter.ai/api/v1`. Any OpenAI-compatible API works.
-   - **Model:** any model that accepts images. The default is `google/gemini-3.8-flash`. For tricky tasks, try a stronger vision model.
+   - **API key:** a free [Google Gemini key](https://aistudio.google.com/apikey). Google may use free-plan data, screenshots included, to improve its products.
+   - **Server** and **Model** are already filled in for Gemini (`gemini-3.5-flash-lite`).
+   - An [OpenRouter](https://openrouter.ai) key works too: PhoneDive switches the server and model for you. Any other OpenAI-compatible server needs a model that accepts images.
 3. Tap **Turn on PhoneDive in Accessibility** (the **Open** button), open PhoneDive and switch it on.
    - If the switch is greyed out (Android 13+): go to **Settings → Apps → PhoneDive → ⋮ → Allow restricted settings**, then try again.
 4. Type a task and tap **Start**, or tap **Speak**.
