@@ -29,13 +29,19 @@ class DiveAgent(
                 "స్క్రీన్|చూడ|చూసి|ఫోటో|ఏంటి|ఏమి|ఏముంది|చదువు", RegexOption.IGNORE_CASE
         )
 
+        private val WENT_WRONG = Regex("^(?:No |Need |Couldn't|Unknown|Refused|That element|Enter isn't|Play Store not)|failed")
+
         // Taps on buttons like these always need the user's OK first
         private val RISKY = Regex(
             "\\b(send|pay|buy|purchase|place order|order now|checkout|delete|remove|post|publish|" +
-                "transfer|confirm|submit|subscribe|install|uninstall|share|call|reply)\\b",
+                "transfer|confirm|submit|subscribe|install|uninstall|share|call|reply)\\b|" +
+                "పంపు|పంపండి|పంపించ|సెండ్|చెల్లించ|కొను|తొలగించ|డిలీట్|పోస్ట్|షేర్|కాల్|ఇన్‌స్టాల్|నిర్ధారించ",
             RegexOption.IGNORE_CASE
         )
     }
+
+    // In these apps the keyboard's enter key may send the message
+    private val chatApp = Regex("whatsapp|telegram|messag|instagram|facebook|orca|signal|snapchat|sms|mms|discord|slack|teams")
 
     @Volatile private var cancelled = false
     private val history = ArrayList<String>()
@@ -50,12 +56,15 @@ class DiveAgent(
     // How long it took, shown in the app
     private val began = SystemClock.elapsedRealtime()
     private var aiMs = 0L
+    private var pausedMs = 0L // waiting for the free limit, which is not the AI being slow
+    private var backup = false
     private var steps = 0
 
     private fun finish(text: String) {
         val total = (SystemClock.elapsedRealtime() - began) / 1000.0
         if (svc.isCurrent(this)) Prefs.set(svc, Prefs.KEY_STATS, if (steps == 0) "" else
-            "%.0f seconds · %d step%s · AI took %.0f".format(total, steps, if (steps == 1) "" else "s", aiMs / 1000.0))
+            "%.0f seconds · %d step%s · AI took %.0f".format(total, steps, if (steps == 1) "" else "s", (aiMs - pausedMs) / 1000.0) +
+                (if (pausedMs > 0) " · waited %.0f for the free limit".format(pausedMs / 1000.0) else ""))
         svc.finish(text)
     }
 
@@ -63,19 +72,34 @@ class DiveAgent(
     private fun ask(url: String, key: String, model: String, system: String, text: String, image: String?): String {
         var waited = 0L
         var hiccups = 0
+        // Each Gemini model has its own free limit, so the other one can take over instead of waiting
+        val other = if (!url.contains("googleapis.com")) null
+            else if (model == "gemini-3.1-flash-lite") Prefs.DEF_MODEL else "gemini-3.1-flash-lite"
+        var otherFailed = false
         while (true) {
             val t0 = SystemClock.elapsedRealtime()
             try {
-                return LlmClient.chat(url, key, model, system, text, image)
+                return LlmClient.chat(url, key, if (backup && other != null) other else model, system, text, image)
             } catch (e: LlmClient.RateLimited) {
+                if (!cancelled && other != null && !otherFailed) {
+                    otherFailed = true // one try each, then wait
+                    backup = !backup
+                    continue
+                }
                 if (cancelled || e.daily || waited + e.waitMs > 90_000) throw e
                 waited += e.waitMs
+                pausedMs += e.waitMs
+                otherFailed = false
                 Prefs.set(svc, Prefs.KEY_LAST, "▶ $task\nAI limit reached. Continuing in ${e.waitMs / 1000 + 1} seconds…")
                 sleep(e.waitMs)
                 Prefs.set(svc, Prefs.KEY_LAST, "▶ $task")
             } catch (e: java.net.UnknownHostException) {
                 throw java.io.IOException("No internet connection.")
             } catch (e: java.io.IOException) {
+                if (backup && !cancelled && e !is LlmClient.Busy && e !is java.net.SocketException) {
+                    backup = false; otherFailed = true // that model can't be used with this key
+                    if (++hiccups <= 2) continue
+                }
                 // A busy server or a dropped connection: try again. Refused keys and the like: don't.
                 val worthIt = e is LlmClient.Busy || e is java.io.EOFException || e is java.net.SocketException ||
                     e.message.orEmpty().contains("unexpected end of stream")
@@ -102,10 +126,11 @@ class DiveAgent(
             var badReplies = 0
             if (begun.isNotEmpty()) {
                 history.add("Already done: $begun → ok")
-                svc.settle(500, 1800)
+                svc.settleOpened()
             }
             var wantPicture = ABOUT_SCREEN.containsMatchIn(task)
             var before = ""
+            var opening = begun.isNotEmpty()
 
             for (step in 1..MAX_STEPS) {
                 if (cancelled) break
@@ -113,11 +138,19 @@ class DiveAgent(
                 steps = step
 
                 // A picture makes a step slower, so it is only taken when the text on screen isn't enough
+                fun words(l: List<El>) = l.count { it.label.isNotBlank() && it.node.packageName != "com.android.systemui" }
                 var els = if (wantPicture) emptyList() else svc.readScreen()
+                // Almost nothing to read is often just an app that is still opening: look again before taking a picture
+                val patient = SystemClock.elapsedRealtime() + if (opening) 1500 else 300
+                while (!wantPicture && !cancelled && words(els) < 6 && SystemClock.elapsedRealtime() < patient) {
+                    Thread.sleep(150)
+                    els = svc.readScreen()
+                }
+                opening = false
                 val now = els.joinToString("|") { it.label + it.rect.flattenToString() + it.kind }
                 val stuck = step > 1 && now == before
                 before = now
-                val usePicture = wantPicture || stuck || els.count { it.label.isNotBlank() && it.node.packageName != "com.android.systemui" } < 6
+                val usePicture = wantPicture || stuck || words(els) < 6
                 wantPicture = false
                 var shot: Bitmap? = null
                 if (usePicture) {
@@ -126,7 +159,7 @@ class DiveAgent(
                     if (hid) Thread.sleep(80)
                     val picture = FutureTask { try { svc.capture() } finally { svc.ghost(false) } }
                     Thread(picture, "Screenshot").start()
-                    if (els.isEmpty()) els = svc.readScreen()
+                    if (words(els) < 6) els = svc.readScreen()
                     shot = picture.get()
                 }
 
@@ -193,7 +226,7 @@ class DiveAgent(
                 } else batch.add(a)
 
                 var screenChanged = false
-                for (act in batch) {
+                for ((i, act) in batch.withIndex()) {
                     if (cancelled) break
                     val action = act.optString("action").lowercase().trim()
                     if (action == "done") {
@@ -210,8 +243,9 @@ class DiveAgent(
                     if (screenChanged && elementOf(act, els) != null) break
                     val result = perform(action, act, els, scale)
                     // Go on as soon as the screen stops changing, instead of always waiting the same time
-                    when (action) {
-                        "open_app", "open_url", "play_store_search", "settings" -> svc.settle(400, 1500)
+                    val last = batch.getOrNull(i + 1)?.optString("action") == "done" // nothing left to look at
+                    if (!last) when (action) {
+                        "open_app", "open_url", "play_store_search", "settings" -> { opening = true; svc.settleOpened() }
                         "type" -> svc.settle(80, 300)
                         "wait", "ask_user" -> {}
                         else -> svc.settle(200, 700)
@@ -219,8 +253,11 @@ class DiveAgent(
                     history.add("Step $step: ${describe(act, els)} → $result")
                     if (history.size > 40) history.removeAt(0)
                     if (action !in setOf("type", "enter", "wait")) screenChanged = true
-                    if (result.startsWith("No ") || result.contains("failed")) wantPicture = true
-                    if (result.startsWith("No ") || result.contains("failed") || result.startsWith("User stopped")) break
+                    if (result.startsWith("User stopped")) break
+                    if (WENT_WRONG.containsMatchIn(result)) { // don't go on to "done" as if it had worked
+                        wantPicture = true
+                        break
+                    }
                 }
             }
 
@@ -314,7 +351,18 @@ class DiveAgent(
                 }
                 return svc.typeInto(el?.node, a.optString("text"))
             }
-            "enter" -> return svc.pressEnter(el?.node)
+            "enter" -> {
+                val box = el?.node ?: svc.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+                val about = listOf(box?.hintText, box?.contentDescription, box?.viewIdResourceName).joinToString(" ")
+                if (!approvalPending && chatApp.containsMatchIn(box?.packageName?.toString().orEmpty()) &&
+                    !about.contains("search", ignoreCase = true)) {
+                    if (!svc.askUser("Allow PhoneDive to press enter? It may send:\n${box?.text?.toString().orEmpty().take(140)}")) {
+                        cancel(); return "User stopped the task."
+                    }
+                }
+                approvalPending = false
+                return svc.pressEnter(el?.node)
+            }
 
             "scroll", "swipe" -> {
                 val area = el?.rect ?: svc.screenSize()
@@ -390,8 +438,10 @@ Reply with a single JSON object and nothing else, e.g.
 Be FAST: use the shortest path. Use open_url / play_store_search / settings shortcuts instead of tapping
 through menus. You may chain actions on the same screen in one reply, e.g.
 {"thought":"search","actions":[{"action":"tap","element":3},{"action":"type","text":"cats"},{"action":"enter"}]}
-(after a tap the screen may change, so only type/enter/wait may follow it; actions that need an element
-number come first). If the task is already finished on screen, reply done immediately.
+(after a tap the screen may change, so only type/enter/wait/done may follow it; actions that need an element
+number come first). When your action surely completes the TASK, end the same reply with done, e.g.
+{"actions":[{"action":"tap","element":7},{"action":"done","message":"Wi-Fi is on"}]}
+Don't do that if you still need to see the result. If the task is already finished on screen, reply done immediately.
 
 Actions:
 - {"action":"tap","element":N}   or   {"action":"tap","x":X,"y":Y}  (screenshot pixels)

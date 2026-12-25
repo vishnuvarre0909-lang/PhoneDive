@@ -181,7 +181,7 @@ class MainActivity : Activity() {
             DiveService.instance?.let { if (on) it.showBubble() else it.hideBubble() }
         }, wide(top = 8))
         col.addView(toggle("Say answers out loud",
-            "Stays quiet when your phone is on silent or vibrate.",
+            "Off: PhoneDive works silently, and answers to questions show on screen.",
             Prefs.KEY_SPEAK) {}, wide(top = 8))
 
         // ---- AI settings, folded away once they work ----
@@ -529,7 +529,7 @@ class MainActivity : Activity() {
 
     private fun toggle(title: String, why: String, key: String, onChange: (Boolean) -> Unit): View {
         val sw = Switch(this).apply {
-            isChecked = Prefs.get(this@MainActivity, key, "1") == "1"
+            isChecked = Prefs.get(this@MainActivity, key, if (key == Prefs.KEY_SPEAK) "0" else "1") == "1"
             contentDescription = title
             setOnCheckedChangeListener { _, on ->
                 Prefs.set(this@MainActivity, key, if (on) "1" else "0")

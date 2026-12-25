@@ -45,6 +45,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Button
 import android.widget.LinearLayout
@@ -120,9 +121,13 @@ class DiveService : AccessibilityService() {
     }
 
     @Volatile private var lastChange = 0L
+    @Volatile private var lastWindow = 0L // when another screen last appeared
+    @Volatile private var openedAt = 0L   // when PhoneDive last opened something
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.packageName != packageName) lastChange = SystemClock.uptimeMillis()
+        if (event == null || event.packageName == packageName) return
+        lastChange = SystemClock.uptimeMillis()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastWindow = lastChange
     }
 
     /** Screen-change events are only needed during a task; otherwise they would waste battery. */
@@ -141,6 +146,18 @@ class DiveService : AccessibilityService() {
         val start = SystemClock.uptimeMillis()
         Thread.sleep(min)
         while (SystemClock.uptimeMillis() - start < max && SystemClock.uptimeMillis() - lastChange < 180) Thread.sleep(30)
+    }
+
+    /** Waits for the app that was just opened to show up (the old screen stays for a moment), then to be still. */
+    fun settleOpened() {
+        val end = openedAt + 1800
+        while (lastWindow < openedAt && SystemClock.uptimeMillis() < end) Thread.sleep(30)
+        settle(150, 1000)
+    }
+
+    private fun open(i: Intent) {
+        openedAt = SystemClock.uptimeMillis()
+        startActivity(i)
     }
 
     fun isCurrent(a: DiveAgent) = agent === a
@@ -195,6 +212,7 @@ class DiveService : AccessibilityService() {
         // Simple things are done right here, without the AI
         val quick = QuickCommands.parse(task)
         val answer = quick?.let { QuickCommands.answer(this, task, it) }
+        main.post { hideOverlay() } // an answer that is still showing
         if (answer != null) {
             agent = null
             hush()
@@ -400,12 +418,12 @@ class DiveService : AccessibilityService() {
             if (lp == null) { latch.countDown(); return@post }
             val (tx, ty) = spotFor(x, y)
             val dist = Math.hypot((tx - lp.x).toDouble(), (ty - lp.y).toDouble())
-            val ms = (120 + dist / resources.displayMetrics.density * 0.25).toLong().coerceAtMost(280)
+            val ms = (120 + dist / resources.displayMetrics.density * 0.25).toLong().coerceAtMost(180)
             fly(tx, ty, ms) { latch.countDown() }
         }
         latch.await(900, TimeUnit.MILLISECONDS)
         // Even with animations turned off, give Android time to let touches through the guide
-        val left = 120 - (SystemClock.uptimeMillis() - start)
+        val left = 100 - (SystemClock.uptimeMillis() - start)
         if (left > 0) Thread.sleep(left)
     }
 
@@ -496,7 +514,7 @@ class DiveService : AccessibilityService() {
 
     /** Says it out loud, unless the phone is on silent or vibrate. */
     private fun say(message: String) {
-        if (!ttsReady || Prefs.get(this, Prefs.KEY_SPEAK, "1") != "1") return
+        if (!ttsReady || Prefs.get(this, Prefs.KEY_SPEAK, "0") != "1") return
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
         if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
         val text = message.trim().trimStart('✅', '⚠', ' ').take(400)
@@ -702,7 +720,7 @@ class DiveService : AccessibilityService() {
      * direct = true: whatever you say next is the task (after a bubble tap or after "Dive").
      * direct = false: hands-free background listening that waits for the word "Dive".
      */
-    private fun startListening(direct: Boolean) {
+    private fun startListening(direct: Boolean, soFar: String = "") {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             if (direct) {
                 // One-time: the app asks for the microphone, then everything works silently
@@ -722,6 +740,7 @@ class DiveService : AccessibilityService() {
         }
         stopListening()
         directMode = direct
+        heardBefore = soFar
         if (direct) directRetried = false
         val r = recognizer ?: makeRecognizer().also { recognizer = it }
         listening = true
@@ -732,25 +751,28 @@ class DiveService : AccessibilityService() {
                 if (!directMode) return
                 // The parachute fills with your voice
                 bubble?.painter?.let { it.voice += (rmsdB.coerceIn(0f, 10f) / 10f - it.voice) * 0.5f }
+                // Still talking: the words arrive a little later than the sound
+                if (rmsdB > 6f && partial.isNotEmpty()) waitForMore()
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() = muteBeep()
             override fun onPartialResults(partialResults: Bundle?) {
                 if (!directMode) return
-                val said = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val now = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()?.trim().orEmpty()
-                if (said.isEmpty() || said == partial) return
+                if (now.isEmpty()) return
+                val said = joined(now)
+                if (said == partial) return
                 partial = said
-                main.removeCallbacks(saidEnough)
-                // Google waits a while to be sure you've finished. A complete command needs less.
-                val q = QuickCommands.parse(stripWake(said))
-                main.postDelayed(saidEnough, if (q != null && canDo(q) && q !is Quick.YouTube && q !is Quick.Google) 700L else 1500L)
+                patience = QuickCommands.patience(stripWake(said))
+                waitForMore()
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onResults(results: Bundle?) {
                 val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                    .map { it.trim() }.filter { it.isNotEmpty() }
+                    .map { it.trim() }.filter { it.isNotEmpty() }.map { joined(it) }
+                val before = heardBefore
                 // Google offers several guesses: prefer one that is a command this phone can do
                 val said = (if (directMode) heard.firstOrNull { h ->
                     QuickCommands.parse(stripWake(h))?.let { canDo(it) } == true
@@ -758,8 +780,14 @@ class DiveService : AccessibilityService() {
                 val wasDirect = directMode
                 stopListening()
                 if (wasDirect) {
-                    if (said.isBlank()) { setBubbleState(Mood.IDLE); resumeHandsFree() }
-                    else startTask(stripWake(said))
+                    when {
+                        said.isBlank() && before.isEmpty() -> { setBubbleState(Mood.IDLE); resumeHandsFree() }
+                        said.isBlank() -> startTask(stripWake(before))
+                        // Google stopped in the middle of a sentence: keep listening for the rest, once
+                        before.isEmpty() && QuickCommands.unfinished(stripWake(said)) ->
+                            startListening(direct = true, soFar = said)
+                        else -> startTask(stripWake(said))
+                    }
                     return
                 }
                 val cmd = commandAfterWake(said)
@@ -772,7 +800,13 @@ class DiveService : AccessibilityService() {
 
             override fun onError(error: Int) {
                 val wasDirect = directMode
+                val before = heardBefore
                 stopListening()
+                if (wasDirect && before.isNotEmpty()) { // nothing more was said
+                    if (error == 11 || error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) resetRecognizer()
+                    startTask(stripWake(before))
+                    return
+                }
                 // The speech service dropped us (11), got confused (5) or is busy (8):
                 // throw this listener away and build a fresh one
                 val broken = error == 11 || error == SpeechRecognizer.ERROR_CLIENT ||
@@ -815,6 +849,9 @@ class DiveService : AccessibilityService() {
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, direct)
+            // Asks Google not to cut in while you take a breath (some phones ignore this)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
             .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
         if (direct) {
             // Telugu mode also understands the English words people mix in
@@ -835,6 +872,16 @@ class DiveService : AccessibilityService() {
 
     // What you've said so far, and what to do when you've clearly finished
     private var partial = ""
+    private var heardBefore = ""  // the first half, when Google stopped too early
+    private var patience = 2200L
+
+    private fun joined(s: String) = if (heardBefore.isEmpty() || s.isEmpty()) s else "$heardBefore $s"
+
+    private fun waitForMore() {
+        main.removeCallbacks(saidEnough)
+        main.postDelayed(saidEnough, patience)
+    }
+
     private val saidEnough = Runnable {
         val said = partial
         if (listening && directMode && said.isNotEmpty()) {
@@ -853,6 +900,7 @@ class DiveService : AccessibilityService() {
         stopWakeWord()
         main.removeCallbacks(saidEnough)
         partial = ""
+        heardBefore = ""
         if (listening) {
             try { recognizer?.cancel() } catch (_: Exception) {}
         }
@@ -886,7 +934,7 @@ class DiveService : AccessibilityService() {
         val fixed = if (!u.contains("://") && !u.startsWith("market:") && !u.startsWith("tel:")) "https://$u" else u
         if (fixed.startsWith("tel:")) return false // calls go through the dialer with the user's OK
         return try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            open(Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         } catch (_: Exception) { false }
     }
@@ -909,9 +957,10 @@ class DiveService : AccessibilityService() {
             else -> Settings.ACTION_SETTINGS
         }
         return try {
-            startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
+            // CLEAR_TASK: otherwise Android may bring back the Settings page that was open before
+            open(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)); true
         } catch (_: Exception) {
-            try { startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }
+            try { open(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }
             catch (_: Exception) { false }
         }
     }
@@ -989,7 +1038,24 @@ class DiveService : AccessibilityService() {
     }
 
     private fun showOverlay() { overlay?.visibility = View.VISIBLE }
-    private fun hideOverlay() { overlay?.visibility = View.GONE }
+    private fun hideOverlay() { main.removeCallbacks(cardOver); overlay?.visibility = View.GONE }
+
+    private val cardOver = Runnable { overlay?.visibility = View.GONE }
+
+    /** Shows a few silent lines on screen, then goes away by itself. */
+    private fun showCard(text: String) {
+        if (overlay == null || confirmLatch != null) return
+        statusText?.text = text
+        allowBtn?.visibility = View.GONE
+        stopBtn?.text = "Close"
+        showOverlay()
+        main.removeCallbacks(cardOver)
+        main.postDelayed(cardOver, 7000)
+    }
+
+    // Finished tasks stay quiet. Only a question gets its answer on screen.
+    private val question = Regex("^(?:what|who|when|where|which|why|how|is|are|does|do i|read|tell me)\\b|^(?:my )?battery(?: percentage| level)?$|" +
+        "\\b(?:enti|enta|entha|emundi|chaduvu)\\b|ఏంటి|ఎంత|ఏముంది|ఏమి|చదువు", RegexOption.IGNORE_CASE)
 
     private fun onStopPressed() {
         if (confirmLatch != null) answerConfirm(false)
@@ -1011,7 +1077,11 @@ class DiveService : AccessibilityService() {
         ghostNow(false) // in case it was stopped in the middle of a screenshot
         hideOverlay()
         flyHome()
-        if (!text.startsWith("⏹")) say(text)
+        when {
+            text.startsWith("⏹") -> {}
+            !text.startsWith("✅") -> { showCard(text); say(text) }        // something went wrong
+            question.containsMatchIn(lastTask) -> { showCard(text.removePrefix("✅ ")); say(text) }
+        }
         main.postDelayed({ resumeHandsFree() }, 800)
         when {
             text.startsWith("⏹") -> { Prefs.set(this, Prefs.KEY_LAST, text); setBubbleState(Mood.IDLE) }
@@ -1031,6 +1101,7 @@ class DiveService : AccessibilityService() {
         confirmAnswer = false
         confirmLatch = latch
         main.post {
+            main.removeCallbacks(cardOver)
             showOverlay()
             statusText?.text = "⚠ $message"
             allowBtn?.visibility = View.VISIBLE
@@ -1114,7 +1185,14 @@ class DiveService : AccessibilityService() {
         val out = ArrayList<El>()
         val roots = ArrayList<AccessibilityNodeInfo>()
         try {
-            windows?.forEach { w -> w.root?.let { roots.add(it) } }
+            val tall = screenSize().height() / 6
+            windows?.forEach { w ->
+                // Keyboard keys and the status bar only make the AI slower
+                val b = Rect().also { w.getBoundsInScreen(it) }
+                val skip = w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                    (w.type == AccessibilityWindowInfo.TYPE_SYSTEM && b.height() < tall)
+                if (!skip) w.root?.let { roots.add(it) }
+            }
         } catch (_: Exception) {
         }
         if (roots.isEmpty()) rootInActiveWindow?.let { roots.add(it) }
@@ -1122,10 +1200,33 @@ class DiveService : AccessibilityService() {
             if (r.packageName?.toString() == packageName) continue // skip PhoneDive itself
             walk(r, out, 0)
         }
+        // Some chat apps leave their message box out of the list: add the one being typed in
+        try {
+            val box = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (box != null && box.isEditable && out.none { it.node == box }) {
+                val r = Rect().also { box.getBoundsInScreen(it) }
+                val label = if (box.isPassword) "(hidden)" else (box.text ?: box.hintText)?.toString().orEmpty()
+                out.add(El(out.size, box, r, label.replace('\n', ' ').take(80), if (box.isPassword) "password-box" else "text-box"))
+            }
+        } catch (_: Exception) {
+        }
         return out
     }
 
-    private fun walk(n: AccessibilityNodeInfo, out: MutableList<El>, depth: Int) {
+    /** The words inside a button that has no name of its own ("Send" next to an icon, a row in a list). */
+    private fun wordsInside(n: AccessibilityNodeInfo, into: MutableList<String>, depth: Int = 0) {
+        if (depth > 6) return
+        for (i in 0 until n.childCount) {
+            if (into.size >= 4) return
+            val c = n.getChild(i) ?: continue
+            if (!c.isVisibleToUser || c.isClickable || c.isEditable || c.isCheckable) continue // listed on its own
+            val t = (c.text ?: c.contentDescription)?.toString()?.trim().orEmpty()
+            if (t.isNotEmpty()) into.add(t)
+            wordsInside(c, into, depth + 1)
+        }
+    }
+
+    private fun walk(n: AccessibilityNodeInfo, out: MutableList<El>, depth: Int, said: List<String> = emptyList()) {
         if (out.size >= 120 || depth > 45) return
         if (!n.isVisibleToUser) return
         val r = Rect()
@@ -1134,20 +1235,28 @@ class DiveService : AccessibilityService() {
         val desc = (n.contentDescription?.toString() ?: "").trim()
         val hint = (n.hintText?.toString() ?: "").trim()
         val interactive = n.isClickable || n.isEditable || n.isScrollable || n.isCheckable || n.isLongClickable
-        if ((interactive || text.isNotEmpty() || desc.isNotEmpty()) && r.width() > 0 && r.height() > 0) {
+        // One item per button: its words become its name instead of a second item
+        var told = if (interactive) emptyList() else said
+        val inside = ArrayList<String>()
+        if (n.isClickable && !n.isEditable && text.isEmpty() && desc.isEmpty()) {
+            wordsInside(n, inside)
+            told = inside
+        }
+        val repeated = !interactive && (text.isNotEmpty() || desc.isNotEmpty()) && (n.text ?: n.contentDescription)?.toString()?.trim() in said
+        if (!repeated && (interactive || text.isNotEmpty() || desc.isNotEmpty()) && r.width() > 0 && r.height() > 0) {
             val kinds = ArrayList<String>()
             if (n.isEditable) kinds.add(if (n.isPassword) "password-box" else "text-box")
             if (n.isClickable) kinds.add("button")
             if (n.isScrollable) kinds.add("scrollable")
             if (n.isCheckable) kinds.add(if (n.isChecked) "on" else "off")
             if (kinds.isEmpty()) kinds.add("text")
-            var label = listOf(text, desc, hint).filter { it.isNotEmpty() }.distinct().joinToString(" | ")
+            var label = (listOf(text, desc, hint) + inside).filter { it.isNotEmpty() }.distinct().joinToString(" | ")
             if (n.isPassword) label = "(hidden)"
             out.add(El(out.size, n, r, label.replace('\n', ' ').take(80), kinds.joinToString(",")))
         }
         for (i in 0 until n.childCount) {
             val c = n.getChild(i) ?: continue
-            walk(c, out, depth + 1)
+            walk(c, out, depth + 1, told)
         }
     }
 
@@ -1242,7 +1351,7 @@ class DiveService : AccessibilityService() {
     fun openExactApp(name: String): String? {
         val hit = findApp(name) ?: return null
         val i = packageManager.getLaunchIntentForPackage(hit.second) ?: return null
-        startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        open(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
         return hit.first
     }
 
@@ -1258,7 +1367,7 @@ class DiveService : AccessibilityService() {
         val intent = packageManager.getLaunchIntentForPackage(hit.second) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return try {
-            startActivity(intent); true
+            open(intent); true
         } catch (_: Exception) {
             false
         }

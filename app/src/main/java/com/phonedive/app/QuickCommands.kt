@@ -19,7 +19,7 @@ sealed class Quick {
     data class Google(val query: String) : Quick()
     data class Torch(val on: Boolean) : Quick()
     data class Volume(val change: Int) : Quick() // 1 up, -1 down, 0 mute
-    data class Alarm(val hour: Int, val minute: Int) : Quick()
+    data class Alarm(val hour: Int, val minute: Int, val tomorrow: Boolean = false) : Quick()
     data class Timer(val seconds: Int) : Quick()
     data class Button(val which: String) : Quick() // home, back, recents, notifications, screenshot, lock
     object Battery : Quick()
@@ -118,12 +118,38 @@ object QuickCommands {
         return null
     }
 
+    private val TOMORROW = Regex("\\b(?:for |on )?(?:tomorrow|repu)\\b")
+    private val PART_OF_DAY = Regex(" (?:in the |at )?(morning|afternoon|evening|night)\\b")
+
+    /** The alarm, whichever way round it was said: "for 7 am tomorrow", "tomorrow morning at 7". */
     private fun alarm(said: Said): Quick? {
-        said.m("(?:set |create )?(?:an? |the )?alarm (?:for |at )?(\\d{1,2})(?:[:. ](\\d{2}))? ?(am|pm)")?.let { g ->
+        if (!Regex("\\balarm\\b|^wake me").containsMatchIn(said.latin)) return null
+        val tomorrow = TOMORROW.containsMatchIn(said.latin)
+        var t = said.latin.replace(TOMORROW, " ").replace(Regex(" o ?'?clock"), "").replace(Regex("\\s+"), " ").trim()
+        // "7 in the morning" → "7 am"
+        val part = PART_OF_DAY.find(t)?.groupValues?.get(1)
+        if (part != null) {
+            t = t.replace(PART_OF_DAY, "").replace(Regex("\\s+"), " ").trim()
+            if (!Regex("[ap]m\\b").containsMatchIn(t)) {
+                val h = Regex("\\d{1,2}").find(t)?.value?.toInt() ?: return null
+                val pm = when (part) { "morning" -> false; "night" -> h in 6..11; "afternoon" -> h != 11; else -> true }
+                t = t.replace(Regex("(\\d{1,2}(?:[:. ]\\d{2})?)"), if (pm) "$1 pm" else "$1 am")
+            }
+        }
+        return alarmIn(t)?.copy(tomorrow = tomorrow)
+    }
+
+    private fun alarmIn(t: String): Quick.Alarm? {
+        fun m(p: String) = Regex("^(?:$p)$").find(t)?.groups
+        val time = "(\\d{1,2})(?:[:. ](\\d{2}))? ?(am|pm)"
+        (m("(?:(?:set|create|put|keep|add) )?(?:up )?(?:an? |the |my )?alarm (?:for |at )*$time")
+            ?: m("(?:(?:set|create|put|keep|add) )?(?:an? )?$time alarm(?: $PETTU)?")
+            ?: m("$time(?: ?k[iu])? alarm $PETTU")
+            ?: m("wake me(?: up)? (?:at |by )?$time"))?.let { g ->
             return alarmAt(g[1]!!.value.toInt(), g[2]?.value?.toInt() ?: 0, g[3]!!.value == "pm")
         }
         // "udayam 6 gantalaku alarm pettu"
-        said.m("(udayam|poddunn?a?|poddunne|madhyahnam|sayantram|ratri) (\\d{1,2})(?:[:. ](\\d{2}))?(?: ?gantala?ku| ?gantalaki| ?ki| ?ku)? alarm $PETTU")?.let { g ->
+        m("(udayam|poddunn?a?|poddunne|madhyahnam|sayantram|ratri) (\\d{1,2})(?:[:. ](\\d{2}))?(?: ?gantala?ku| ?gantalaki| ?ki| ?ku)? alarm $PETTU")?.let { g ->
             val h = g[2]!!.value.toInt()
             val pm = when (g[1]!!.value) {
                 "madhyahnam" -> h != 11
@@ -136,7 +162,20 @@ object QuickCommands {
         return null
     }
 
-    private fun alarmAt(h: Int, min: Int, pm: Boolean): Quick? =
+    /** True when the sentence clearly isn't finished yet: "open WhatsApp and…", "set an alarm for…". */
+    fun unfinished(task: String): Boolean = parse(task) == null &&
+        Regex("(?:^| )(?:and|then|to|for|with|the|an?|at|of|my|please|chesi|lo|k[iu]|mariyu|alarm|timer|open|play|search|send|message|call)$")
+            .containsMatchIn(Said(task).latin)
+
+    /** How long to stay quiet before a command counts as finished. */
+    fun patience(task: String): Long = when (parse(task)) {
+        null -> if (unfinished(task)) 4000L else 2200L
+        // These often go on: "open WhatsApp… and message Amma"
+        is Quick.OpenApp, is Quick.YouTube, is Quick.Google -> 1900L
+        else -> 1200L
+    }
+
+    private fun alarmAt(h: Int, min: Int, pm: Boolean): Quick.Alarm? =
         if (h in 1..12 && min < 60) Quick.Alarm(h % 12 + if (pm) 12 else 0, min) else null
 
     /**
@@ -202,6 +241,10 @@ object QuickCommands {
                 if (q.change == 1) "Volume up." else if (q.change == -1) "Volume down." else "Media sound is muted."
             }
             is Quick.Alarm -> {
+                // A clock app rings at the next 7:00. If that is still today, "tomorrow" needs the AI
+                val now = java.util.Calendar.getInstance()
+                val passed = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE) >= q.hour * 60 + q.minute
+                if (q.tomorrow && !passed) return null
                 svc.startActivity(Intent(AlarmClock.ACTION_SET_ALARM)
                     .putExtra(AlarmClock.EXTRA_HOUR, q.hour)
                     .putExtra(AlarmClock.EXTRA_MINUTES, q.minute)
