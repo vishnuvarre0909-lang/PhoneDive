@@ -5,6 +5,7 @@
     <!-- The floating mic listens quietly (no voice popup) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <!-- Lets PhoneDive see installed apps so it can open them by name -->
     <queries>

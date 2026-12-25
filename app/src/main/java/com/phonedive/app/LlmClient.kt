@@ -16,11 +16,44 @@ object LlmClient {
         system: String,
         userText: String,
         imageJpegBase64: String?
-    ): String = try {
-        send(baseUrl, apiKey, model, system, userText, imageJpegBase64, noExtras = false)
-    } catch (e: BadRequest) {
-        // Some models reject the speed options: try once more without them
-        send(baseUrl, apiKey, model, system, userText, imageJpegBase64, noExtras = true)
+    ): String {
+        val plain = "$baseUrl $model" == noExtrasFor
+        return try {
+            send(baseUrl, apiKey, model, system, userText, imageJpegBase64, noExtras = plain)
+        } catch (e: BadRequest) {
+            // Some models reject the speed options: try without them, and remember that for next time
+            send(baseUrl, apiKey, model, system, userText, imageJpegBase64, noExtras = true)
+                .also { noExtrasFor = "$baseUrl $model" }
+        }
+    }
+
+    @Volatile private var noExtrasFor = ""
+    @Volatile private var current: HttpURLConnection? = null
+
+    /** The AI service asked us to slow down. */
+    class RateLimited(val waitMs: Long, val daily: Boolean, msg: String) : IOException(msg)
+
+    /** A hiccup on the AI service's side; trying again usually works. */
+    class Busy(msg: String) : IOException(msg)
+
+    /** Drops the request in progress, so Stop works at once. */
+    fun abort() {
+        val c = current ?: return
+        Thread { try { c.disconnect() } catch (_: Exception) {} }.start()
+    }
+
+    /** Opens the secure connection while you are still speaking, so the first step starts sooner. */
+    fun warmUp(baseUrl: String) {
+        Thread {
+            try {
+                val c = URL(URL(baseUrl.trim()), "/").openConnection() as HttpURLConnection
+                c.requestMethod = "HEAD"
+                c.connectTimeout = 5000
+                c.readTimeout = 5000
+                c.responseCode
+                (c.errorStream ?: c.inputStream)?.use { it.readBytes() }
+            } catch (_: Exception) {}
+        }.start()
     }
 
     private class BadRequest(msg: String) : IOException(msg)
@@ -62,22 +95,29 @@ object LlmClient {
             .put("model", model.trim())
             .put("messages", messages)
             .put("temperature", 0.2)
-            .put("max_tokens", 700)
+            .put("max_tokens", 1000)
         // On OpenRouter, keep "thinking" short so each step is quick
         if (baseUrl.contains("openrouter.ai") && !noExtras) {
-            body.put("reasoning", JSONObject().put("effort", "low").put("exclude", true))
+            body.put("reasoning", JSONObject().put("effort", "minimal").put("exclude", true))
+        }
+        // The same for a key straight from Google
+        if (baseUrl.contains("googleapis.com") && !noExtras) {
+            body.put("reasoning_effort", "minimal")
         }
         // On Groq, hide the model's thinking so only the JSON answer comes back
         if (baseUrl.contains("groq.com") && !noExtras) {
             body.put("reasoning_format", "hidden")
         }
 
+        current = conn
         try {
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
             if (code == 400 && !noExtras) throw BadRequest(text)
+            if (code == 429) throw rateLimited(conn, text)
+            if (code in 500..504) throw Busy(friendlyError(code, text))
             if (code !in 200..299) throw IOException(friendlyError(code, text))
             val msg = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
             val c = msg.opt("content")
@@ -89,8 +129,19 @@ object LlmClient {
             }
             return msg.optString("content", "")
         } finally {
-            conn.disconnect()
+            // Not disconnected on purpose: the next step reuses this connection, which saves time
+            if (current === conn) current = null
         }
+    }
+
+    private fun rateLimited(conn: HttpURLConnection, text: String): RateLimited {
+        val daily = Regex("per ?day|daily", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val secs = conn.getHeaderField("Retry-After")?.toDoubleOrNull()
+            ?: Regex("(?:retryDelay\"?\\s*:\\s*\"|retry in )([0-9.]+) ?s").find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+            ?: 15.0
+        return RateLimited((secs * 1000).toLong() + 500, daily,
+            if (daily) "You've used up today's AI limit. It resets tomorrow, or use another key."
+            else "Too many requests right now. Wait a minute and try again.")
     }
 
     /** Turns raw server errors into short messages (and never shows the account's user id). */
@@ -103,7 +154,6 @@ object LlmClient {
             402 -> "Your AI account is out of credits."
             404 -> "This model isn't available anymore. Open PhoneDive → AI settings and pick another " +
                 "vision model (for example google/gemini-3.8-flash)."
-            429 -> "Too many requests right now. Wait a minute and try again."
             else -> "AI server error $code" + if (serverMsg.isNotBlank()) ": ${serverMsg.take(200)}" else ""
         }
     }

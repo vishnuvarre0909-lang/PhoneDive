@@ -28,6 +28,9 @@ looks at your screen, then taps, types and scrolls in your other apps until the 
 | Green, smiling | Done |
 | Grey | Something went wrong (open the app to see what) |
 
+Simple commands (open an app, torch, volume, alarms, timers, YouTube or Google search, battery) run on the
+phone at once, without the AI. You can also save your own shortcuts, like "study mode", in the app.
+
 It says the answer out loud unless the phone is on silent or vibrate. It also remembers the last task for
 five minutes, so you can follow up with "now play the first one". There is a quick settings tile too.
 
@@ -69,6 +72,7 @@ app/src/main/java/com/phonedive/app/
   MainActivity.kt   – home screen: setup steps, task box, settings
   Parachute.kt      – draws the parachute and its moods
   WakeWord.kt       – hears "Dive" on the phone itself (Vosk, offline)
+  QuickCommands.kt  – simple commands that need no AI
   DiveTile.kt       – quick settings tile
   DiveService.kt    – accessibility service: screenshot, read screen, tap/type/scroll, overlay
   DiveAgent.kt      – the see → think → act loop + AI instructions

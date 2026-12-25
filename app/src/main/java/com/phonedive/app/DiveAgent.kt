@@ -2,9 +2,11 @@ package com.phonedive.app
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Base64
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.FutureTask
 
 /**
  * The see → think → act loop.
@@ -35,15 +37,57 @@ class DiveAgent(
     fun cancel() {
         cancelled = true
         interrupt()
+        LlmClient.abort()
+    }
+
+    // How long it took, shown in the app
+    private val began = SystemClock.elapsedRealtime()
+    private var aiMs = 0L
+    private var steps = 0
+
+    private fun finish(text: String) {
+        val total = (SystemClock.elapsedRealtime() - began) / 1000.0
+        if (svc.isCurrent(this)) Prefs.set(svc, Prefs.KEY_STATS, if (steps == 0) "" else
+            "%.0f seconds · %d step%s · AI took %.0f".format(total, steps, if (steps == 1) "" else "s", aiMs / 1000.0))
+        svc.finish(text)
+    }
+
+    /** Asks the AI, and waits patiently when its free limit is reached instead of giving up. */
+    private fun ask(url: String, key: String, model: String, system: String, text: String, image: String?): String {
+        var waited = 0L
+        var hiccups = 0
+        while (true) {
+            val t0 = SystemClock.elapsedRealtime()
+            try {
+                return LlmClient.chat(url, key, model, system, text, image)
+            } catch (e: LlmClient.RateLimited) {
+                if (cancelled || e.daily || waited + e.waitMs > 90_000) throw e
+                waited += e.waitMs
+                Prefs.set(svc, Prefs.KEY_LAST, "▶ $task\nAI limit reached. Continuing in ${e.waitMs / 1000 + 1} seconds…")
+                sleep(e.waitMs)
+                Prefs.set(svc, Prefs.KEY_LAST, "▶ $task")
+            } catch (e: java.net.UnknownHostException) {
+                throw java.io.IOException("No internet connection.")
+            } catch (e: java.io.IOException) {
+                // A busy server or a dropped connection: try again. Refused keys and the like: don't.
+                val worthIt = e is LlmClient.Busy || e is java.io.EOFException || e is java.net.SocketException ||
+                    e.message.orEmpty().contains("unexpected end of stream")
+                if (cancelled || !worthIt || ++hiccups > 2) throw e
+                sleep(700L * hiccups)
+            } finally {
+                aiMs += SystemClock.elapsedRealtime() - t0
+            }
+        }
     }
 
     override fun run() {
+        svc.watchScreen(true)
         try {
             val key = Prefs.get(svc, Prefs.KEY_API)
             val url = Prefs.get(svc, Prefs.KEY_URL, Prefs.DEF_URL)
             val model = Prefs.model(svc)
             if (key.isBlank()) {
-                svc.finish("Add your AI API key in the PhoneDive app first.")
+                finish("Add your AI API key in the PhoneDive app first.")
                 return
             }
             val apps = svc.launchableApps().joinToString(", ") { it.first }.take(3000)
@@ -53,13 +97,15 @@ class DiveAgent(
             for (step in 1..MAX_STEPS) {
                 if (cancelled) break
                 svc.setMood(Mood.THINKING)
-                if (step > 1) Thread.sleep(450) // let the last action finish animating
+                steps = step
 
+                // Take the picture and read the screen at the same time
                 val hid = svc.ghost(true)
-                if (hid) Thread.sleep(120)
-                val shot = svc.capture()
+                if (hid) Thread.sleep(80)
+                val picture = FutureTask { try { svc.capture() } finally { svc.ghost(false) } }
+                Thread(picture, "Screenshot").start()
                 val els = svc.readScreen()
-                svc.ghost(false)
+                val shot = picture.get()
 
                 val screen = svc.screenSize()
                 val scale = IMAGE_WIDTH.toFloat() / screen.width().coerceAtLeast(1)
@@ -92,7 +138,7 @@ class DiveAgent(
                 }
 
                 if (cancelled) break
-                val raw = LlmClient.chat(url, key, model, system, userText, imageB64)
+                val raw = ask(url, key, model, system, userText, imageB64)
                     .replace(Regex("(?s)<think>.*?</think>"), "") // drop any visible "thinking"
                 if (cancelled) break
 
@@ -107,7 +153,7 @@ class DiveAgent(
                     badReplies++
                     history.add("Step $step: (your reply wasn't valid JSON — reply with one JSON object)")
                     if (badReplies >= 3) {
-                        svc.finish("The AI model isn't replying in the right format. Try another model in settings.")
+                        finish("The AI model isn't replying in the right format. Try another model in settings.")
                         return
                     }
                     continue
@@ -121,17 +167,23 @@ class DiveAgent(
                 } else batch.add(a)
 
                 var screenChanged = false
-                for ((i, act) in batch.withIndex()) {
+                for (act in batch) {
                     if (cancelled) break
                     val action = act.optString("action").lowercase().trim()
                     if (action == "done") {
-                        svc.finish("✅ " + act.optString("message", "Done."))
+                        finish("✅ " + act.optString("message", "Done."))
                         return
                     }
                     // Element numbers belong to the old screen once it has changed
                     if (screenChanged && elementOf(act, els) != null) break
-                    if (i > 0) Thread.sleep(300)
                     val result = perform(action, act, els, scale)
+                    // Go on as soon as the screen stops changing, instead of always waiting the same time
+                    when (action) {
+                        "open_app", "open_url", "play_store_search", "settings" -> svc.settle(400, 1500)
+                        "type" -> svc.settle(80, 300)
+                        "wait", "ask_user" -> {}
+                        else -> svc.settle(200, 700)
+                    }
                     history.add("Step $step: ${describe(act, els)} → $result")
                     if (history.size > 40) history.removeAt(0)
                     if (action !in setOf("type", "enter", "wait")) screenChanged = true
@@ -139,12 +191,14 @@ class DiveAgent(
                 }
             }
 
-            if (cancelled) svc.finish("⏹ Stopped.")
-            else svc.finish("Reached the $MAX_STEPS-step limit. Give a more specific task and try again.")
+            if (cancelled) finish("⏹ Stopped.")
+            else finish("Reached the $MAX_STEPS-step limit. Give a more specific task and try again.")
         } catch (_: InterruptedException) {
-            svc.finish("⏹ Stopped.")
+            finish("⏹ Stopped.")
         } catch (ex: Exception) {
-            svc.finish(if (cancelled) "⏹ Stopped." else "Error: ${ex.message ?: ex.javaClass.simpleName}")
+            finish(if (cancelled) "⏹ Stopped." else "Error: ${ex.message ?: ex.javaClass.simpleName}")
+        } finally {
+            if (!svc.isReplaced(this)) svc.watchScreen(false)
         }
     }
 
@@ -152,7 +206,7 @@ class DiveAgent(
         val h = (bmp.height * (IMAGE_WIDTH.toFloat() / bmp.width)).toInt().coerceAtLeast(1)
         val small = Bitmap.createScaledBitmap(bmp, IMAGE_WIDTH, h, true)
         val out = ByteArrayOutputStream()
-        small.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        small.compress(Bitmap.CompressFormat.JPEG, 60, out)
         if (small != bmp) small.recycle()
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
@@ -274,7 +328,7 @@ class DiveAgent(
             "notifications" -> return global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
 
             "wait" -> {
-                Thread.sleep(2000); return "waited"
+                svc.settle(600, 2500); return "waited"
             }
 
             "ask_user" -> {
@@ -317,7 +371,7 @@ Actions:
 - {"action":"play_store_search","query":"..."}  opens Play Store search results directly
 - {"action":"settings","page":"main|wifi|bluetooth|display|sound|battery|apps|about|accessibility|location|notifications|storage|date|language"}
 - {"action":"back"} | {"action":"home"} | {"action":"recents"} | {"action":"notifications"}
-- {"action":"wait"}  wait 2 s for loading
+- {"action":"wait"}  wait for loading
 - {"action":"ask_user","message":"..."}  pause; the user taps Allow to continue or Stop to end
 - {"action":"done","message":"what you did, or the answer to the user's question"}
 

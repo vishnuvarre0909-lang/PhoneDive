@@ -119,7 +119,35 @@ class DiveService : AccessibilityService() {
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    @Volatile private var lastChange = 0L
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.packageName != packageName) lastChange = SystemClock.uptimeMillis()
+    }
+
+    /** Screen-change events are only needed during a task; otherwise they would waste battery. */
+    fun watchScreen(on: Boolean) = main.post {
+        try {
+            serviceInfo = serviceInfo?.apply {
+                eventTypes = if (on) AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                    AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or AccessibilityEvent.TYPE_VIEW_SCROLLED
+                else AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            } ?: return@post
+        } catch (_: Exception) {}
+    }
+
+    /** Waits until the screen has been still for a moment: at least [min] ms, at most [max] ms. */
+    fun settle(min: Long, max: Long) {
+        val start = SystemClock.uptimeMillis()
+        Thread.sleep(min)
+        while (SystemClock.uptimeMillis() - start < max && SystemClock.uptimeMillis() - lastChange < 180) Thread.sleep(30)
+    }
+
+    fun isCurrent(a: DiveAgent) = agent === a
+
+    /** True when a newer task has taken over from [a]. */
+    fun isReplaced(a: DiveAgent) = agent != null && agent !== a
+
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -144,6 +172,7 @@ class DiveService : AccessibilityService() {
 
     // ---------------- Task control ----------------
 
+    private var quickTask = ""
     @Volatile private var lastTask = ""
     @Volatile private var lastResult = ""
     @Volatile private var lastEnded = 0L
@@ -157,8 +186,24 @@ class DiveService : AccessibilityService() {
 
     val isRunning: Boolean get() = agent?.isAlive == true
 
-    fun startTask(task: String) {
+    /** Returns true if it only answered a question, so the app can stay open to show it. */
+    fun startTask(said: String): Boolean {
         agent?.cancel()
+        Prefs.addRecent(this, said)
+        Prefs.set(this, Prefs.KEY_STATS, "")
+        val task = Prefs.expand(this, said) // your own shortcuts
+        // Simple things are done right here, without the AI
+        val quick = QuickCommands.parse(task)
+        val answer = quick?.let { QuickCommands.run(this, it) }
+        if (answer != null) {
+            agent = null
+            hush()
+            stopListening()
+            quickTask = task
+            Prefs.set(this, Prefs.KEY_STATS, "Done on your phone, without AI")
+            finish("✅ $answer")
+            return quick == Quick.Battery || quick == Quick.Time
+        }
         // Remember the last task for a few minutes, so "now play the first one" makes sense
         val recent = lastTask.isNotBlank() && SystemClock.elapsedRealtime() - lastEnded < 5 * 60_000L
         val a = DiveAgent(this, task, if (recent) "$lastTask → $lastResult" else "")
@@ -167,6 +212,7 @@ class DiveService : AccessibilityService() {
         Prefs.set(this, Prefs.KEY_LAST, "▶ $task")
         main.post { setBubbleState(Mood.THINKING) }
         a.start()
+        return false
     }
 
     fun stopTask() {
@@ -341,7 +387,7 @@ class DiveService : AccessibilityService() {
             if (lp == null) { latch.countDown(); return@post }
             val (tx, ty) = spotFor(x, y)
             val dist = Math.hypot((tx - lp.x).toDouble(), (ty - lp.y).toDouble())
-            val ms = (180 + dist / resources.displayMetrics.density * 0.35).toLong().coerceAtMost(420)
+            val ms = (120 + dist / resources.displayMetrics.density * 0.25).toLong().coerceAtMost(280)
             fly(tx, ty, ms) { latch.countDown() }
         }
         latch.await(900, TimeUnit.MILLISECONDS)
@@ -656,7 +702,10 @@ class DiveService : AccessibilityService() {
             if (direct) flash(Mood.ERROR, "Voice input isn't available. Turn on Google voice typing.")
             return
         }
-        if (direct) hush()
+        if (direct) {
+            hush()
+            LlmClient.warmUp(Prefs.get(this, Prefs.KEY_URL, Prefs.DEF_URL))
+        }
         stopListening()
         directMode = direct
         if (direct) directRetried = false
@@ -902,8 +951,8 @@ class DiveService : AccessibilityService() {
     fun finish(text: String) {
         // Ignore the last words of an older task that was replaced by a new one
         val a = agent
-        if (a != null && a.isAlive && Thread.currentThread() is DiveAgent && Thread.currentThread() !== a) return
-        lastTask = a?.task.orEmpty()
+        if (Thread.currentThread() is DiveAgent && Thread.currentThread() !== a) return
+        lastTask = a?.task ?: quickTask
         lastResult = text.take(300)
         lastEnded = SystemClock.elapsedRealtime()
         main.post { finishOnMain(text) }
@@ -981,7 +1030,8 @@ class DiveService : AccessibilityService() {
     // ---------------- Seeing the screen ----------------
 
     fun capture(): Bitmap? {
-        repeat(3) {
+        repeat(4) { attempt ->
+            var error = 0
             val latch = CountDownLatch(1)
             var bmp: Bitmap? = null
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
@@ -998,12 +1048,15 @@ class DiveService : AccessibilityService() {
                 }
 
                 override fun onFailure(errorCode: Int) {
+                    error = errorCode
                     latch.countDown()
                 }
             })
             latch.await(5, TimeUnit.SECONDS)
             if (bmp != null) return bmp
-            Thread.sleep(1100) // Android limits screenshots to about one per second
+            // An app that blocks screenshots will keep blocking them: don't waste time on it
+            if (error != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && attempt > 0) return null
+            Thread.sleep(350) // Android allows about three screenshots per second
         }
         return null
     }
@@ -1113,6 +1166,17 @@ class DiveService : AccessibilityService() {
             .filter { it.second != packageName }
             .distinctBy { it.second }
             .sortedBy { it.first.lowercase() }
+    }
+
+    /** Opens an app only if the name matches exactly; returns its real name. */
+    fun openExactApp(name: String): String? {
+        fun plain(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+        val want = when (val p = plain(name)) { "insta" -> "instagram"; "yt" -> "youtube"; "googleplay" -> "playstore"; else -> p }
+        if (want.isEmpty()) return null
+        val hit = launchableApps().firstOrNull { plain(it.first) == want } ?: return null
+        val i = packageManager.getLaunchIntentForPackage(hit.second) ?: return null
+        startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        return hit.first
     }
 
     fun openApp(name: String): Boolean {

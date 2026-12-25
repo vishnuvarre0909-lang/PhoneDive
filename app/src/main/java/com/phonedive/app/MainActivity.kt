@@ -101,21 +101,44 @@ class MainActivity : Activity() {
         row.addView(startBtn, LinearLayout.LayoutParams(0, dp(52), 1f))
         col.addView(row, wide(top = 10))
 
-        val chips = LinearLayout(this)
-        for (t in listOf(
-            "What's on my screen?", "Turn on dark mode", "Set an alarm for 6 am",
-            "Find a biryani recipe on YouTube", "Check my battery usage"
-        )) {
-            chips.addView(text(t, 14f, c.ink).apply {
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = pressable(c.card, 24, c.edge)
-                setOnClickListener { taskInput.setText(t); taskInput.setSelection(t.length) }
-            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
-        }
+        chips = LinearLayout(this)
         col.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(chips)
         }, wide(top = 12))
+
+        // ---- Your own shortcuts ----
+        col.addView(heading("My shortcuts"), wide(top = 28))
+        col.addView(text("Give a long task a short name. Then just say the name.", 14f, c.soft), wide(top = 2))
+        shortcutBox = column()
+        col.addView(shortcutBox, wide(top = 4))
+        val addBox = column()
+        val nameInput = field("Name, like \"study mode\"").apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val whatInput = field("Task, like \"turn on Do Not Disturb and open my notes app\"").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        addBox.addView(nameInput, wide(top = 8))
+        addBox.addView(whatInput, wide(top = 8))
+        addBox.addView(button("Save shortcut", filled = true) {
+            val n = nameInput.text.toString().trim()
+            val t = whatInput.text.toString().trim()
+            if (n.isEmpty() || t.isEmpty()) toast("Fill in both boxes") else {
+                Prefs.saveShortcuts(this, Prefs.shortcuts(this).filter { !it.first.equals(n, true) } + (n to t))
+                nameInput.setText("")
+                whatInput.setText("")
+                addBox.visibility = View.GONE
+                buildShortcuts()
+            }
+        }, wide(top = 8, height = 52))
+        addBox.visibility = View.GONE
+        col.addView(button("Add a shortcut", filled = false) {
+            addBox.visibility = if (addBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }, wide(top = 8, height = 48))
+        col.addView(addBox, wide())
+        buildShortcuts()
 
         // ---- How it behaves ----
         col.addView(heading("How it behaves"), wide(top = 28))
@@ -186,6 +209,9 @@ class MainActivity : Activity() {
         }
     }
 
+    private lateinit var chips: LinearLayout
+    private lateinit var shortcutBox: LinearLayout
+    private var shownChips = ""
     private lateinit var wakeView: TextView
     private lateinit var aiHeading: TextView
 
@@ -224,7 +250,8 @@ class MainActivity : Activity() {
             left > 0 -> if (left == 1) "One step left" else "$left steps to set up"
             else -> "What should I do?"
         })
-        put(lastView, if (left > 0) "" else last)
+        val stats = Prefs.get(this, Prefs.KEY_STATS)
+        put(lastView, if (left > 0) "" else if (stats.isEmpty() || running) last else "$last\n$stats")
         lastView.visibility = if (lastView.text.isEmpty()) View.GONE else View.VISIBLE
         val startText = if (running) "Stop" else "Start"
         if (startBtn.text.toString() != startText) {
@@ -237,16 +264,62 @@ class MainActivity : Activity() {
         wakeView.visibility = if (wakeView.text.isEmpty()) View.GONE else View.VISIBLE
         if (guide.painter.awake != !svc?.wakeStatus.isNullOrEmpty()) guide.painter.awake = !guide.painter.awake
 
+        buildChips()
+
         val now = "$key ${hasMic()} ${svc != null}"
         if (now != shownSetup) { shownSetup = now; buildSetup(key, svc != null) }
     }
 
     private fun put(v: TextView, t: String) { if (v.text.toString() != t) v.text = t }
 
+    /** Your recent tasks first, then examples. Tap one to put it in the task box. */
+    private fun buildChips() {
+        val examples = listOf(
+            "What's on my screen?", "Turn on dark mode", "Set an alarm for 6 am",
+            "Search biryani recipe on YouTube", "Turn on the torch"
+        )
+        val all = (Prefs.recent(this).take(5) + examples).distinctBy { it.lowercase() }
+        if (all.toString() == shownChips) return
+        shownChips = all.toString()
+        chips.removeAllViews()
+        for (t in all) {
+            chips.addView(text(if (t.length > 40) t.take(38) + "…" else t, 14f, c.ink).apply {
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = pressable(c.card, 24, c.edge)
+                setOnClickListener { taskInput.setText(t); taskInput.setSelection(t.length) }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        }
+    }
+
+    private fun buildShortcuts() {
+        shortcutBox.removeAllViews()
+        for ((name, task) in Prefs.shortcuts(this)) {
+            val words = column()
+            words.addView(text(name, 16f, c.ink, bold = true))
+            words.addView(text(task, 14f, c.soft))
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(12), dp(8), dp(12))
+                background = pressable(c.card, 16, c.edge)
+                setOnClickListener { begin(name) }
+            }
+            row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(text("Remove", 14f, c.soft).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(12), 0, dp(12), 0)
+                setOnClickListener {
+                    Prefs.saveShortcuts(this@MainActivity, Prefs.shortcuts(this@MainActivity).filter { it.first != name })
+                    buildShortcuts()
+                }
+            }, LinearLayout.LayoutParams(-2, dp(48)))
+            shortcutBox.addView(row, wide(top = 8))
+        }
+    }
+
     /** Only the steps that are still missing. */
     private fun buildSetup(key: Boolean, on: Boolean) {
         setupBox.removeAllViews()
-        if (!key) step("Add your AI key", "An OpenRouter key works.", "Add key") {
+        if (!key) step("Add your AI key", "A Google Gemini or OpenRouter key works.", "Add key") {
             showAi(true)
             scroll.post { scroll.smoothScrollTo(0, aiHeading.top) }
             keyInput.requestFocus()
@@ -306,9 +379,13 @@ class MainActivity : Activity() {
         save()
         val task = taskInput.text.toString().trim()
         if (task.isEmpty()) { toast("Type a task, or tap Speak"); return }
+        begin(task)
+    }
+
+    private fun begin(task: String) {
         val svc = ready(needMic = false) ?: return
-        svc.startTask(task)
-        moveTaskToBack(true) // get out of the way so PhoneDive can use other apps
+        val onlyAnswered = svc.startTask(task)
+        if (!onlyAnswered) moveTaskToBack(true) // get out of the way so PhoneDive can use other apps
     }
 
     private fun save() {
