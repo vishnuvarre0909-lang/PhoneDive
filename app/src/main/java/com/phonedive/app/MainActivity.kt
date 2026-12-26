@@ -259,6 +259,9 @@ class MainActivity : Activity() {
 
     // ---------------- What the screen shows ----------------
 
+    /** Optional, and asked only once. */
+    private fun wantsContacts() = !People.allowed(this) && Prefs.get(this, Prefs.KEY_CONTACTS_ASKED).isEmpty()
+
     private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun refresh() {
@@ -298,7 +301,7 @@ class MainActivity : Activity() {
 
         buildChips()
 
-        val now = "$key ${hasMic()} ${svc != null}"
+        val now = "$key ${hasMic()} ${svc != null} ${wantsContacts()}"
         if (now != shownSetup) { shownSetup = now; buildSetup(key, svc != null) }
     }
 
@@ -367,10 +370,20 @@ class MainActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             }
         }
+        if (key && on && hasMic() && wantsContacts())
+            step("Faster WhatsApp messages (optional)", "Allow contacts to open the right chat at once. The list stays on this phone.", "Allow") {
+                requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 10)
+            }
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 10) {
+            if (results.isEmpty()) return // closed without an answer
+            Prefs.set(this, Prefs.KEY_CONTACTS_ASKED, "1")
+            if (!People.allowed(this)) toast("OK. You can still allow Contacts later in App info.")
+            return
+        }
         if (hasMic()) {
             DiveService.instance?.setHandsFree(Prefs.get(this, Prefs.KEY_HANDS_FREE, "1") == "1")
         } else if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {

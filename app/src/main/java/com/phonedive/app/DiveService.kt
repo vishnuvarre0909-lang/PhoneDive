@@ -112,7 +112,11 @@ class DiveService : AccessibilityService() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
             when (i?.action) {
-                Intent.ACTION_SCREEN_OFF -> { screenOn = false; endDictation(); stopListening() }
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOn = false
+                    if (asking) { dictation = null; hideOverlay() } else endDictation()
+                    stopListening()
+                }
                 // Without a lock (or still unlocked), Android sends only SCREEN_ON
                 Intent.ACTION_SCREEN_ON -> if (!isLocked()) { screenOn = true; resumeHandsFree() }
                 Intent.ACTION_USER_PRESENT -> { screenOn = true; resumeHandsFree() } // unlocked
@@ -201,11 +205,13 @@ class DiveService : AccessibilityService() {
 
     val isListening: Boolean get() = listening && directMode
 
-    val isRunning: Boolean get() = agent?.isAlive == true
+    val isRunning: Boolean get() = agent?.isAlive == true || worker?.isAlive == true
 
     /** Returns true if it only answered a question, so the app can stay open to show it. */
     fun startTask(said: String, needsAi: Boolean = false): Boolean {
         agent?.cancel()
+        worker?.interrupt()
+        worker = null
         dictation = null
         Prefs.addRecent(this, said)
         Prefs.set(this, Prefs.KEY_STATS, "")
@@ -216,6 +222,14 @@ class DiveService : AccessibilityService() {
             agent = null
             quickTask = task
             main.post { hush(); if (quick.text.isEmpty()) startDictation(quick.here) else writeNote(quick.text) }
+            return false
+        }
+        if (quick is Quick.Message && whatsApp() != null) {
+            agent = null
+            quickTask = task
+            Prefs.set(this, Prefs.KEY_LAST, "▶ $task")
+            main.post { hush(); hideOverlay(); stopListening() }
+            work { messageTo(quick, task) }
             return false
         }
         val answer = quick?.let { QuickCommands.answer(this, task, it) }
@@ -232,7 +246,9 @@ class DiveService : AccessibilityService() {
         // Remember the last task for a few minutes, so "now play the first one" makes sense
         val recent = lastTask.isNotBlank() && SystemClock.elapsedRealtime() - lastEnded < 5 * 60_000L
         // Open the app (or the search) right now, so the AI starts on the right screen
-        val begun = (if (needsAi) null else QuickCommands.headStart(task))?.takeIf { canDo(it) }?.let { q ->
+        val first = if (!needsAi) QuickCommands.headStart(task)
+            else if (QuickCommands.message(task) != null) Quick.OpenApp("whatsapp") else null
+        val begun = first?.takeIf { canDo(it) }?.let { q ->
             QuickCommands.answer(this, task, q)?.let {
                 when (q) {
                     is Quick.YouTube -> "Opened YouTube search results for \"${q.query}\""
@@ -251,17 +267,182 @@ class DiveService : AccessibilityService() {
     }
 
     /** False when a command names an app that isn't on this phone. */
-    private fun canDo(q: Quick) = q !is Quick.OpenApp || findApp(q.name) != null
+    private fun canDo(q: Quick) = when (q) {
+        is Quick.OpenApp -> findApp(q.name) != null
+        is Quick.Message -> q.who.isBlank() || People.find(People.all(this), q) != null
+        else -> true
+    }
 
     fun stopTask() {
         answerConfirm(false)
         agent?.cancel()
+        worker?.interrupt()
+    }
+
+    // ---------------- WhatsApp messages, without the AI ----------------
+
+    /** PhoneDive's own background work, which Stop ends like an AI task. */
+    private class Worker(work: Runnable) : Thread(work, "Worker")
+
+    @Volatile private var worker: Worker? = null
+
+    private fun work(block: () -> Unit) {
+        worker?.interrupt()
+        val w = Worker {
+            try { block() }
+            catch (_: InterruptedException) { finish("⏹ Stopped.") }
+            catch (e: Exception) { finish("That didn't work: ${e.message ?: e.javaClass.simpleName}") }
+        }
+        worker = w
+        main.post { setBubbleState(Mood.THINKING) }
+        w.start()
+    }
+
+    private fun whatsApp() = listOf("com.whatsapp", "com.whatsapp.w4b")
+        .firstOrNull { packageManager.getLaunchIntentForPackage(it) != null }
+
+    // Who the message being asked for is for
+    private var toPerson = People.Person("", "")
+
+    private fun messageTo(q: Quick.Message, task: String) {
+        if (q.who.isBlank()) { main.post { askFor(Dictation.WHO) }; return }
+        val found = People.find(People.all(this), q)
+        if (found == null) {
+            // A group, a name that isn't in the contacts, or contacts aren't allowed: the AI looks in WhatsApp
+            val name = q.said.ifEmpty { q.who }
+            if (q.text.isBlank() && name.count { it == ' ' } < 2) main.post { toPerson = People.Person(name, ""); askFor(Dictation.TEXT) }
+            else main.post { startTask(task, needsAi = true) }
+            return
+        }
+        val (people, text) = found
+        if (people.size > 5) { finish("${people.size} of your contacts match that name. Say the full name."); return }
+        val to = if (people.size == 1) people[0]
+            else people.getOrNull(choose("Who is it for?", people.map { "${it.name} · …${it.number.takeLast(4)}" }))
+        when {
+            to == null -> finish("⏹ Stopped.")
+            text.isBlank() -> main.post { toPerson = to; askFor(Dictation.TEXT) }
+            else -> sendTo(to, text)
+        }
+    }
+
+    /** Opens the chat with the words filled in, asks you, presses Send, and checks that the message left the box. */
+    private fun sendTo(to: People.Person, text: String) {
+        val app = whatsApp() ?: run { finish("WhatsApp isn't on this phone."); return }
+        try {
+            // CLEAR_TASK: an old chat or pop-up must not be in the way
+            open(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${to.number}?text=${Uri.encode(text)}"))
+                .setPackage(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        } catch (_: android.content.ActivityNotFoundException) {
+            finish("WhatsApp couldn't open the chat with ${to.name}."); return
+        }
+        fun ready() = messageBox(app)?.takeIf { !it.isShowingHintText && plain(it.text) == plain(text) }
+        if (waitFor(8000) { ready() } == null) {
+            finish(if (plain(messageBox(app)?.text).contains(plain(text))) "There's an older unsent message in that chat, so I didn't send. Check it and tap Send there."
+                else "I couldn't open the WhatsApp chat with ${to.name}, so nothing was sent.")
+            return
+        }
+        // The same words may still be in someone else's chat from before
+        if (waitFor(2500) { true.takeIf { otherChat(app, to) == null } } == null) {
+            finish("The open chat says \"${otherChat(app, to)}\", not ${to.name}, so I didn't send. If it's the right one, tap Send there.")
+            return
+        }
+        if (!askUser("Send this to ${to.name} on WhatsApp?\n\n${text.take(300)}", "Send")) { finish("⏹ Stopped."); return }
+        // Another chat or other words by now: that isn't what you said yes to
+        when (if (ready() == null || otherChat(app, to) != null) null else pressSend(app)) {
+            null -> finish("I didn't send it. The message is in the chat: tap Send there.")
+            false -> finish("I pressed Send, but the message still seems to be in the box. Check the chat.")
+            true -> {
+                Prefs.set(this, Prefs.KEY_STATS, "Done on your phone, without AI")
+                finish("✅ Sent to ${to.name}.")
+            }
+        }
+    }
+
+    /** The name at the top of the open WhatsApp chat when it is clearly not [to]'s chat, or null. */
+    private fun otherChat(app: String, to: People.Person): String? {
+        val title = nodeIn(app, "conversation_contact_name") { false }?.text?.toString().orEmpty()
+        val t = plain(title).lowercase()
+        val name = plain(to.name).lowercase()
+        return title.takeIf { t.isNotEmpty() && !t.contains(name) && !name.contains(t) && t.filter { it.isDigit() } != to.number }
+    }
+
+    /** True when a chat app has words waiting in its message box. */
+    fun hasDraft(app: String) = messageBox(app)?.let { !it.isShowingHintText && !it.text.isNullOrBlank() } == true
+
+    fun isSendButton(label: String) = sendName.matches(plain(label.substringBefore('|')).lowercase())
+
+    private fun plain(s: CharSequence?) = s?.filterNot { it.isWhitespace() }?.toString().orEmpty()
+
+    private val sendName = Regex("send(?:sms|mms|message|encryptedmessage|rcsmessage)?|పంపు|పంపండి|పంపించు|పంపించండి|भेजें|भेजो")
+
+    /** The box a chat app's message is written in. */
+    private fun messageBox(app: String): AccessibilityNodeInfo? =
+        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable && it.packageName?.toString() == app }
+            ?: nodeIn(app, "entry") { it.isEditable }
+
+    /**
+     * Presses a chat's own Send button. Never Enter: in WhatsApp that only starts a new line.
+     * True once the words have left the box, false if they are still there, null if there is no Send button.
+     */
+    fun pressSend(app: String): Boolean? {
+        val words = plain(messageBox(app)?.text)
+        val button = waitFor(1500) { nodeIn(app, "send") { it.isClickable && sendName.matches(plain(it.contentDescription ?: it.text).lowercase()) } } ?: return null
+        val r = Rect().also { button.getBoundsInScreen(it) }
+        ripple(r.exactCenterX(), r.exactCenterY())
+        if (!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) tap(r.exactCenterX(), r.exactCenterY())
+        return waitFor(3000) { messageBox(app)?.takeIf { it.isShowingHintText || plain(it.text) != words } } != null
+    }
+
+    private fun <T : Any> waitFor(ms: Long, look: () -> T?): T? {
+        val end = SystemClock.uptimeMillis() + ms
+        while (true) {
+            look()?.let { return it }
+            if (SystemClock.uptimeMillis() > end) return null
+            Thread.sleep(60)
+        }
+    }
+
+    /** Something on the screen of [app]: by its id, or else the first one that [fits]. */
+    private fun nodeIn(app: String, id: String, fits: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? = try {
+        fun search(n: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+            if (depth > 45 || !n.isVisibleToUser) return null
+            if (fits(n)) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { c -> search(c, depth + 1) }?.let { return it }
+            return null
+        }
+        val roots = windows.orEmpty().mapNotNull { it.root }.filter { it.packageName?.toString() == app }
+        roots.firstNotNullOfOrNull { r -> r.findAccessibilityNodeInfosByViewId("$app:id/$id").firstOrNull { it.isVisibleToUser } }
+            ?: roots.firstNotNullOfOrNull { search(it, 0) }
+    } catch (_: Exception) { null }
+
+    /** Asks for the missing name or words, and listens for them. */
+    private fun askFor(what: Dictation) {
+        dictation = what
+        dictated.clear()
+        silences = 0
+        showDictation("")
+        listenOn()
+    }
+
+    private val asking get() = dictation == Dictation.WHO || dictation == Dictation.TEXT
+
+    private fun answered(words: String, cancelled: Boolean) {
+        val what = dictation
+        dictation = null
+        hideOverlay()
+        val to = toPerson
+        when {
+            words.isEmpty() -> finish(if (cancelled) "⏹ Stopped." else if (what == Dictation.WHO) "I didn't hear a name." else "I didn't hear a message.")
+            what == Dictation.WHO -> startTask("Send a WhatsApp message to " + words.replace(Regex("^to ", RegexOption.IGNORE_CASE), ""))
+            to.number.isEmpty() -> startTask("Send a WhatsApp message to ${to.name} saying $words", needsAi = true)
+            else -> work { sendTo(to, words.replaceFirstChar { it.uppercase() }) }
+        }
     }
 
     // ---------------- Writing down what you say ----------------
     // Keeps listening, sentence after sentence, until "stop typing", a tap, or a long silence.
 
-    private enum class Dictation { NOTE, BOX }
+    private enum class Dictation { NOTE, BOX, WHO, TEXT } // a note, the open text box, or a missing part of a message
     @Volatile private var dictation: Dictation? = null
     private val dictated = StringBuilder()
     private var silences = 0
@@ -296,13 +477,18 @@ class DiveService : AccessibilityService() {
         main.removeCallbacks(cardOver)
         allowBtn?.visibility = View.GONE
         stopBtn?.text = "Done"
-        statusText?.text = if (words.isEmpty()) "🎤 Speak now. Say \"stop typing\" or tap Done to finish."
+        statusText?.text = if (words.isEmpty()) when (dictation) {
+                Dictation.WHO -> "🎤 Who should I message on WhatsApp?"
+                Dictation.TEXT -> "🎤 What should I write to ${toPerson.name}?"
+                else -> "🎤 Speak now. Say \"stop typing\" or tap Done to finish."
+            }
             else if (words.length > 200) "…" + words.takeLast(200) else words
         showOverlay()
     }
 
     private fun addDictated(said: String) {
         val (words, stop) = QuickCommands.untilStop(said)
+        if (asking) { answered(words, stop); return }
         if (words.isNotEmpty()) {
             silences = 0
             if (dictated.isNotEmpty()) dictated.append(' ')
@@ -328,6 +514,7 @@ class DiveService : AccessibilityService() {
         // Tapped Done in the middle of a sentence: keep those words too
         val rest = QuickCommands.untilStop(partial).first
         stopListening()
+        if (asking) { answered(rest, cancelled = true); return }
         if (rest.isNotEmpty()) {
             if (mode == Dictation.BOX) focusedBox()?.let { b ->
                 val old = if (b.isShowingHintText) "" else b.text?.toString().orEmpty()
@@ -346,8 +533,8 @@ class DiveService : AccessibilityService() {
     }
 
     /** The phone's notes app (label to package). */
-    private fun notesApp(): Pair<String, String>? = findNotes() ?: run {
-        appsCachedAt = 0L // it may have been installed just now
+    private fun notesApp(): Pair<String, String>? = findNotes()?.takeIf { packageManager.getLaunchIntentForPackage(it.second) != null } ?: run {
+        appsCachedAt = 0L // it may have been installed or removed just now
         appsCache = emptyList()
         findNotes()
     }
@@ -872,7 +1059,7 @@ class DiveService : AccessibilityService() {
         if (direct) {
             hush()
             LlmClient.warmUp(Prefs.url(this))
-            Thread { try { launchableApps() } catch (_: Exception) {} }.start()
+            Thread { try { launchableApps(); People.all(this) } catch (_: Exception) {} }.start()
         }
         stopListening()
         directMode = direct
@@ -901,7 +1088,7 @@ class DiveService : AccessibilityService() {
                 if (said == partial) return
                 partial = said
                 if (dictation != null) showDictation(said)
-                patience = if (dictation != null) 3000L else QuickCommands.patience(stripWake(said))
+                patience = if (asking) 2000L else if (dictation != null) 3000L else QuickCommands.patience(stripWake(said))
                 waitForMore()
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -1139,6 +1326,7 @@ class DiveService : AccessibilityService() {
             textSize = 14f
             maxLines = 6
         }
+        val several = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -1155,7 +1343,9 @@ class DiveService : AccessibilityService() {
         row.addView(allow)
         row.addView(stop)
         box.addView(status)
+        box.addView(several)
         box.addView(row)
+        choices = several
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -1178,6 +1368,25 @@ class DiveService : AccessibilityService() {
             stopBtn = stop
         } catch (_: Exception) {
         }
+    }
+
+    private var choices: LinearLayout? = null
+    @Volatile private var chosen = -1
+
+    /** Shows one button for each option and waits. Returns its number, or -1 for Stop. */
+    private fun choose(title: String, options: List<String>): Int {
+        chosen = -1
+        main.post {
+            choices?.removeAllViews()
+            for ((i, o) in options.withIndex()) choices?.addView(Button(this).apply {
+                text = o
+                isAllCaps = false
+                setOnClickListener { chosen = i; answerConfirm(true) }
+            })
+        }
+        val ok = askUser(title, yes = null)
+        main.post { choices?.removeAllViews() }
+        return if (ok) chosen else -1
     }
 
     private fun removeOverlay() {
@@ -1209,6 +1418,7 @@ class DiveService : AccessibilityService() {
         if (dictation != null) { endDictation(); return }
         if (confirmLatch != null) answerConfirm(false)
         agent?.cancel()
+        worker?.interrupt()
         hideOverlay()
     }
 
@@ -1216,6 +1426,7 @@ class DiveService : AccessibilityService() {
         // Ignore the last words of an older task that was replaced by a new one
         val a = agent
         if (Thread.currentThread() is DiveAgent && Thread.currentThread() !== a) return
+        if (Thread.currentThread() is Worker && Thread.currentThread() !== worker) return
         lastTask = a?.task ?: quickTask
         lastResult = text.take(300)
         lastEnded = SystemClock.elapsedRealtime()
@@ -1244,16 +1455,17 @@ class DiveService : AccessibilityService() {
         confirmLatch?.countDown()
     }
 
-    /** Blocks the agent thread until the user taps Allow or Stop. */
-    fun askUser(message: String): Boolean {
+    /** Blocks the working thread until the user taps [yes] or Stop. Null: there is no yes button. */
+    fun askUser(message: String, yes: String? = "Allow"): Boolean {
         val latch = CountDownLatch(1)
         confirmAnswer = false
         confirmLatch = latch
         main.post {
             main.removeCallbacks(cardOver)
             showOverlay()
-            statusText?.text = "⚠ $message"
-            allowBtn?.visibility = View.VISIBLE
+            statusText?.text = if (yes == "Allow") "⚠ $message" else message
+            allowBtn?.text = yes
+            allowBtn?.visibility = if (yes == null) View.GONE else View.VISIBLE
             stopBtn?.text = "Stop"
             say(message)
         }

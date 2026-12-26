@@ -18,6 +18,7 @@ object Prefs {
     const val KEY_SPEAK = "speak_answers"   // "1" = say answers out loud (off unless you turn it on)
     const val KEY_VOICE = "voice_language" // "en-IN" or "te-IN"
     const val KEY_STATS = "last_stats"     // how long the last task took
+    const val KEY_CONTACTS_ASKED = "contacts_asked"
     const val KEY_LAST = "last_result"     // last task / result, shown in the app
 
     // Google Gemini is the default: its keys are free. Any OpenAI-compatible server works too.

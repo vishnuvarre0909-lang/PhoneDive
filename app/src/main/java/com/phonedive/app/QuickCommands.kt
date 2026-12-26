@@ -24,6 +24,8 @@ sealed class Quick {
     data class Button(val which: String) : Quick() // home, back, recents, notifications, screenshot, lock
     /** A note with [text], or "" to write down what is said next ([here] = in the text box that is open now). */
     data class Note(val text: String, val here: Boolean = false) : Quick()
+    /** A WhatsApp message. When it isn't clear where the name ends, [text] is "" and [said] holds the name and the words. */
+    data class Message(val who: String, val text: String, val said: String = "") : Quick()
     object Battery : Quick()
     object Time : Quick()
 }
@@ -91,6 +93,7 @@ object QuickCommands {
 
         alarm(said)?.let { return it }
         note(task, said)?.let { return it }
+        message(task)?.let { return it }
         (said.m("(?:set |start )?(?:an? )?timer (?:for |of )?(\\d{1,3}) ?(second|sec|minute|min|hour)s?")
             ?: said.m("(?:set |start )?(?:an? )?(\\d{1,3}) ?-?(second|sec|minute|min|hour)s? timer")
             ?: said.m("(\\d{1,3}) (sekan|second|nimish|minute|ganta)\\w*(?: ki)? timer $PETTU"))?.let { g ->
@@ -118,6 +121,82 @@ object QuickCommands {
             ?: said.m("(.+?)(?: app)?(?: n[iu])? (?:open $CHEY|teruvu|teravandi)"))?.let { g ->
             return if (one(g[1]!!.value)) Quick.OpenApp(said.original(g[1]!!)) else null
         }
+        return null
+    }
+
+    private const val SEND = "(?:send|write|type|drop)"
+    private const val MSG = "(?:message|messages|msg|text)"
+    private const val SAYING = "(?:(?:and )?(?:saying|telling|tell|say)(?: (?:him|her|them))?(?: that)?|that)"
+    private const val PAMPU = "(?:pamp(?:u|andi|inchu|inchandi|ichu|ichandi)|pett(?:u|andi)|chepp(?:u|andi)|(?:type chesi )?send $CHEY|type chesi pamp(?:u|inchu)|$CHEY)"
+    // Not something that can be typed, or not one person
+    private val NOT_WORDS = Regex("\\b(?:photos?|pics?|pictures?|images?|videos?|documents?|files?|pdf|location|contacts?|audio|voice|stickers?|gif|status|call|link|screenshot|money|rupees)\\b")
+    private val NOT_ONE = Regex("\\b(?:groups?|and|him|her|them|me|everyone|everybody|all|this|that|it|open|chat|web|update|settings|read|check|show|search|delete|status|call|video|photo)\\b")
+
+    /** "Send a WhatsApp message to Ravi saying I'm late", "WhatsApp lo Raviki nenu vastunna ani message pampu". */
+    fun message(task: String): Quick.Message? {
+        // Each word as it was said and in English letters, so the message keeps its own spelling
+        val words = task.trim().split(Regex("\\s+"))
+            .map { it to Telugu.word(it.lowercase().trim('.', '!', '?', ',', ':', ';', '"')) }.filter { it.second.isNotEmpty() }.toMutableList()
+        for (i in 0 until words.size - 1) // "what's app"
+            if (words[i].second in setOf("whats", "what's", "vats") && words[i + 1].second in setOf("app", "applo")) {
+                words[i] = "WhatsApp" to "whats" + words[i + 1].second
+                words.removeAt(i + 1)
+                break
+            }
+        val at = words.indexOfFirst { Regex("(?:whats ?app|watsapp?|vatsapp?)(?:lo)?").matches(it.second) }
+        if (at < 0) return null
+        val before = setOf("on", "in", "through", "via", "using", "from", "by", "over")
+        fun lat(i: Int) = words.getOrNull(i)?.second.orEmpty()
+        // "…saying install WhatsApp first" is about WhatsApp, not a way to send it
+        val inside = (0 until at).any { lat(it) in setOf("saying", "telling", "say", "that") }
+        if (inside && !(at == words.size - 1 && lat(at - 1) in before)) return null
+        val gone = hashSetOf(at)
+        if (lat(at - 1) in before) gone.add(at - 1)
+        if (lat(at + 1) == "lo") gone.add(at + 1)
+        if (lat(at + 1) == "open" && lat(at + 2) == "chesi") { gone.add(at + 1); gone.add(at + 2) }
+        if (at == 1 && lat(0) == "open") {
+            gone.add(0)
+            var i = at + 1
+            while (lat(i) in setOf("and", "then")) gone.add(i++)
+        }
+        var rest = words.filterIndexed { i, _ -> i !in gone }
+        while (rest.firstOrNull()?.second in setOf("please", "hey", "ok", "can", "could", "you")) rest = rest.drop(1)
+        if (rest.lastOrNull()?.second == "please") rest = rest.dropLast(1)
+        val t = rest.joinToString(" ") { it.second }
+
+        fun m(p: String) = Regex("^(?:$p)$").find(t)?.groups
+        fun raw(g: MatchGroup) = rest.drop(t.take(g.range.first).count { it == ' ' }).take(g.value.count { it == ' ' } + 1).joinToString(" ") { it.first }
+        fun to(who: String, text: String): Quick.Message? {
+            val w = who.trim().removePrefix("my ")
+            if (w.isEmpty() || w.count { it == ' ' } > 3 || NOT_ONE.containsMatchIn(w)) return null
+            // "…saying hi and open YouTube" is two jobs
+            if (Regex("(?:^| )(?:and|then) (?:then )?(?:open|play|call|search|turn|set (?:an?|the)) ").containsMatchIn(" $text ".lowercase())) return null
+            return Quick.Message(w, text.replaceFirstChar { it.uppercase() })
+        }
+        fun unsplit(g: MatchGroup): Quick.Message? {
+            val s = g.value
+            if (Regex("(?:^| )(?:to|saying|telling|tell|say|that|and|him|her|them)$").containsMatchIn(s) || NOT_ONE.containsMatchIn(s.split(" ").take(2).joinToString(" "))) return null
+            return Quick.Message(s, "", raw(g))
+        }
+
+        if (m("(?:$SEND (?:(?:an?|the|one) )?)?(?:oka )?$MSG(?: $PAMPU)?") != null) return Quick.Message("", "")
+        // Telugu order: "Ravi ki … ani message pampu"
+        m("(.+?) ?k[iu] (.+) ani (?:oka |one )?(?:$MSG )?$PAMPU")?.let { return to(it[1]!!.value, raw(it[2]!!)) }
+        m("(.+?) ?k[iu] (?:oka |one )?$MSG $PAMPU")?.let { return to(it[1]!!.value, "") }
+        m("(.+?) ?k[iu] (?:oka |one )?$MSG $PAMPU (.+?)(?: ani)?")?.let { return to(it[1]!!.value, raw(it[2]!!)) }
+        m("(.+?) ?k[iu] (.+) (?:pamp(?:u|andi|inchu|inchandi)|send $CHEY)")?.let {
+            return if (NOT_WORDS.containsMatchIn(it[2]!!.value)) null else to(it[1]!!.value, raw(it[2]!!))
+        }
+        m("$SEND(?: (?:an?|the|one))?(?: $MSG)? to (.+?) $SAYING (.+)")?.let { return to(it[1]!!.value, raw(it[2]!!)) }
+        m("(?:$MSG|tell|ping)(?: to)? (.+?) $SAYING (.+)")?.let { return to(it[1]!!.value, raw(it[2]!!)) }
+        m("$SEND (.+?) (?:an?|one) $MSG(?: $SAYING (.+))?")?.let { return to(it[1]!!.value, it[2]?.let { x -> raw(x) }.orEmpty()) }
+        m("$SEND(?: (?:an?|the|one))?(?: $MSG)? to (.+)")?.let { return unsplit(it[1]!!) }
+        m("(?:$MSG|ping)(?: to)? (.+)")?.let { return unsplit(it[1]!!) }
+        m("$SEND (?:(?:an?|the) $MSG )?(.+) to (.+)")?.let {
+            return if (NOT_WORDS.containsMatchIn(it[1]!!.value) || NOT_ONE.matches(it[1]!!.value)) null else to(it[2]!!.value, raw(it[1]!!))
+        }
+        // "WhatsApp Ravi I'm late"
+        if (at == 0 && lat(0).endsWith("p")) m("(.+)")?.let { return unsplit(it[1]!!) }
         return null
     }
 
@@ -202,12 +281,14 @@ object QuickCommands {
 
     /** True when the sentence clearly isn't finished yet: "open WhatsApp and…", "set an alarm for…". */
     fun unfinished(task: String): Boolean = parse(task) == null &&
-        Regex("(?:^| )(?:and|then|to|for|with|the|an?|at|of|my|please|chesi|lo|k[iu]|mariyu|alarm|timer|open|play|search|send|message|call|type|write|note down|add|saying|that)$")
+        Regex("(?:^| )(?:and|then|to|for|with|the|an?|at|of|my|please|chesi|lo|k[iu]|mariyu|alarm|timer|open|play|search|send|message|call|type|write|note down|add|saying|say|telling|tell|that)$")
             .containsMatchIn(Said(task).latin)
 
     /** How long to stay quiet before a command counts as finished. */
     fun patience(task: String): Long = when (parse(task)) {
-        null -> if (unfinished(task)) 4000L else 2200L
+        // A longer sentence that doesn't break off in the middle is usually complete
+        null -> if (unfinished(task)) 4000L else if (task.trim().count { it == ' ' } >= 4) 1800L else 2200L
+        is Quick.Message -> if ((parse(task) as Quick.Message).text.isEmpty()) 2500L else 2200L
         // These often go on: "open WhatsApp… and message Amma"
         is Quick.OpenApp, is Quick.YouTube, is Quick.Google -> 1900L
         is Quick.Note -> if ((parse(task) as Quick.Note).text.isEmpty()) 1200L else 2500L
@@ -235,6 +316,10 @@ object QuickCommands {
             ?: said.m("(.+?)(?: app)?(?: n[iu])? open chesi .+"))?.let { g ->
             if (one(g[1]!!.value)) return Quick.OpenApp(said.original(g[1]!!))
         }
+        // "Send a WhatsApp message to the family group": WhatsApp can open while the AI starts
+        if (Regex("\\b(?:whats ?app|what's app|watsapp?)(?:lo)?\\b").containsMatchIn(said.latin) &&
+            (DiveAgent.mustSend(task) || Regex("\\b(?:on|in) (?:whats ?app|what's app)$|whatsapp ?lo\\b").containsMatchIn(said.latin)))
+            return Quick.OpenApp("whatsapp")
         return null
     }
 
@@ -250,7 +335,7 @@ object QuickCommands {
             is Quick.Volume -> if (q.change > 0) "వాల్యూమ్ పెంచాను." else if (q.change < 0) "వాల్యూమ్ తగ్గించాను." else "మ్యూట్ చేశాను."
             is Quick.Alarm -> "అలారం క్లాక్ యాప్‌కి పంపాను."
             is Quick.Timer -> "టైమర్ క్లాక్ యాప్‌కి పంపాను."
-            is Quick.Button, is Quick.Note -> "చేశాను."
+            is Quick.Button, is Quick.Note, is Quick.Message -> "చేశాను."
             Quick.Battery -> done.filter { it.isDigit() } + " శాతం బ్యాటరీ ఉంది."
             Quick.Time -> "ఇప్పుడు టైమ్ " + done.removePrefix("It's ")
         }
@@ -267,7 +352,7 @@ object QuickCommands {
                 if (svc.openUri("https://www.google.com/search?q=" + Uri.encode(q.query)))
                     "Searched Google for ${q.query}." else null
             is Quick.Torch -> torch(svc, q.on)
-            is Quick.Note -> null // DiveService does these itself
+            is Quick.Note, is Quick.Message -> null // DiveService does these itself
             is Quick.Volume -> {
                 val am = svc.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 val how = when (q.change) {

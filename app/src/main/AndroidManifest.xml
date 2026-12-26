@@ -5,6 +5,8 @@
     <!-- The floating mic listens quietly (no voice popup) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Optional: opens the right WhatsApp chat at once. The list stays on the phone -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <!-- Lets PhoneDive see installed apps so it can open them by name -->
