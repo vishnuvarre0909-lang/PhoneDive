@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>PhoneDive setup guide</title>
-<meta name="claude:search" content="Setup guide for PhoneDive, an Android app that does phone tasks by voice. Visitors download the APK and follow five steps with a screenshot for every tap, copy the server link and model name, tick off finished steps and look up fixes. Blue sky design with a parachute coming down the page. Also: install guide, how-to, tutorial.">
+<title>PhoneDive 2.0 setup guide</title>
+<meta name="claude:search" content="Setup guide for PhoneDive, an Android app that does phone tasks by voice. Visitors download the APK and follow five steps with a screenshot for every tap, see what is new in version 2.0, tick off finished steps and look up fixes. Blue sky design with a parachute coming down the page. Also: install guide, how-to, tutorial.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="Set up PhoneDive on your Android phone in five steps, with a screenshot for every tap.">
-<meta property="og:title" content="PhoneDive setup guide">
-<meta property="og:description" content="Set up PhoneDive on your Android phone in five steps, with a screenshot for every tap.">
+<meta name="description" content="PhoneDive 2.0 is faster. Set it up on your Android phone in five steps, with pictures to follow.">
+<meta property="og:title" content="PhoneDive 2.0 setup guide">
+<meta property="og:description" content="PhoneDive 2.0 is faster. Set it up on your Android phone in five steps, with pictures to follow.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'%3E%3Cpath d='M8 114C8 54 50 18 100 18s92 36 92 96q-23-16-46 0-23-16-46 0-23-16-46 0-23-16-46 0Z' fill='%232563eb'/%3E%3Cpath d='M10 114 100 190 190 114M54 114l46 76 46-76' fill='none' stroke='%232563eb' stroke-width='6'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Telugu:wdth,wght@75..125,400..800&display=swap">
@@ -44,7 +44,7 @@ section::before,footer::before{content:"";position:absolute;inset:-1px 0 auto;he
 
 /* hero */
 .hero{--b:linear-gradient(var(--sky1),var(--sky2) 96%);--t:#fff;padding:0 max(5vw,18px);overflow:clip}
-.hero::before,.go::before{display:none}
+.hero::before,.go::before,#new::before{display:none}
 .top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-block:18px;position:relative;z-index:3}
 .top a{color:#fff;font-weight:600;text-decoration:none;padding:10px 0}
 .top a:hover{text-decoration:underline}
@@ -61,7 +61,9 @@ section::before,footer::before{content:"";position:absolute;inset:-1px 0 auto;he
 .dive>svg{display:block;width:100%;height:auto;overflow:visible}
 .dive .canopy{fill:var(--blue);transition:fill .35s}.dive .mid{fill:#5c92ff;transition:fill .35s}
 .dive.red .canopy{fill:#d92f4b}.dive.red .mid{fill:#f0647b}
-.dive video{display:block;width:62%;height:auto;box-sizing:content-box;margin:-3px auto 0 calc(19% - 8px);border:8px solid var(--navy);border-radius:36px;background:var(--navy);aspect-ratio:540/1174}
+.dive.busy .canopy{fill:#e07a12}.dive.busy .mid{fill:#f7a94a}
+.dive.sent .canopy{fill:#14995a}.dive.sent .mid{fill:#4cc98a}
+.dive video{display:block;width:62%;height:auto;box-sizing:content-box;margin:-3px auto 0 calc(19% - 8px);border:8px solid var(--navy);border-radius:36px;background:var(--navy);aspect-ratio:540/1170}
 .bubble{position:absolute;right:0;bottom:34px;width:min(230px,46%);background:#fff;color:var(--navy);border-radius:22px 22px 4px 22px;padding:14px 18px;font-weight:600;line-height:1.3;z-index:3;box-shadow:0 14px 34px rgb(5 15 60/.3)}
 .bubble small{display:block;font-weight:400;font-size:14px;margin-top:6px}
 .cloud{position:absolute;fill:#fff;opacity:light-dark(1,1);z-index:1}
@@ -99,6 +101,16 @@ section::before,footer::before{content:"";position:absolute;inset:-1px 0 auto;he
 .done input{appearance:none;position:relative;top:-3px;width:28px;height:28px;margin:0;border:2px solid #fff;border-radius:50%;cursor:pointer;display:grid;place-items:center}
 .done input:checked{background:#fff}
 .done input:checked::after{content:"";width:8px;height:13px;border:solid var(--navy);border-width:0 3px 3px 0;transform:translateY(-2px) rotate(45deg)}
+#new{--b:var(--sky2);--t:#fff;padding-top:clamp(28px,4vw,56px)}
+#new .in{margin-top:0;margin-inline:auto}
+#new ul{margin-top:0}
+#new li:first-child{border-top:0;padding-top:4px}
+#new .note{margin-top:16px}
+.fast{display:grid;grid-template-columns:repeat(3,auto);justify-content:start;gap:18px clamp(20px,3vw,44px);margin:28px 0 0}
+.fast div{display:grid}
+.fast dd{margin:0;font-weight:800;font-stretch:88%;font-size:clamp(38px,4.6vw,56px);line-height:1;font-variant-numeric:tabular-nums}
+.fast dt{font-size:16px;font-weight:600;line-height:1.25}
+.fine{font-size:15px;margin-top:16px;max-width:34em}
 #step-1{--b:var(--sky2);--up:var(--sky2);--t:#fff}
 #step-2{--b:var(--sky3);--up:var(--sky2)}
 #step-3{--b:var(--sky4);--up:var(--sky3)}
@@ -112,6 +124,7 @@ footer{--b:var(--ground);--up:var(--paper);--t:#fff}
 .plain{margin:18px 0 0;padding:0;list-style:none;counter-reset:p}
 .plain li{counter-increment:p;position:relative;padding:8px 0 8px 44px}
 .plain li::before{content:counter(p);position:absolute;left:0;top:6px;width:32px;height:32px;border-radius:50%;background:var(--navy);color:#fff;display:grid;place-items:center;font-weight:700;font-size:16px;line-height:1;padding-top:4px}
+#step-5 .shots li{max-width:290px}
 .vals{display:grid;gap:14px}
 .val{background:var(--card);border-radius:22px;padding:16px 18px 16px 22px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;align-items:center;box-shadow:0 8px 24px rgb(5 20 80/.12)}
 .val span{font-size:16px}
@@ -210,10 +223,10 @@ dialog p{padding:14px 6px;text-align:center;font-size:18px}
     <svg class="cloud c3" style="left:43%;top:40px;width:130px;height:49px;opacity:.14" aria-hidden="true"><use href="#cloud"/></svg>
     <div class="split">
       <div class="say">
-        <h1>Set up PhoneDive on your phone</h1>
-        <p>You say what you want. PhoneDive looks at your screen and does the tapping for you. Here is the full setup in five steps, with a picture for every tap.</p>
+        <h1>Set up PhoneDive 2.0 on your phone</h1>
+        <p>You say what you want. PhoneDive looks at your screen and does the tapping for you. The new version is faster, and the setup takes five steps.</p>
         <div class="acts">
-          <a class="btn" href="https://github.com/vishnuvarre0909-lang/PhoneDive/releases/latest/download/PhoneDive.apk"><svg width="24" height="24" aria-hidden="true"><use href="#down"/></svg>Download the APK</a>
+          <a class="btn" href="https://github.com/vishnuvarre0909-lang/PhoneDive/releases/download/build-17/PhoneDive.apk"><svg width="24" height="24" aria-hidden="true"><use href="#down"/></svg>Download the APK</a>
           <a href="#step-1">Start with step 1</a>
         </div>
         <p class="small">For Android 11 or newer. About 62 MB, downloaded from GitHub. You also need a Google account to get a Gemini key in step 4.</p>
@@ -226,10 +239,35 @@ dialog p{padding:14px 6px;text-align:center;font-size:18px}
             <path class="mid" d="M108 208C108 120 144 44 200 22c56 22 92 98 92 186q-46-32-92 0-46-32-92 0Z"/>
             <circle cx="154" cy="120" r="30" fill="#fff"/><circle cx="246" cy="120" r="30" fill="#fff"/><circle cx="160" cy="127" r="13" fill="#081a45"/><circle cx="240" cy="127" r="13" fill="#081a45"/>
           </svg>
-          <video id="demo" src="demo.mp4" poster="demo.jpg" muted loop playsinline preload="metadata" width="540" height="1174" aria-label="Screen recording: PhoneDive opens Flipkart and searches for mobile phones under 25K"></video>
+          <video id="demo" src="demo.mp4" poster="demo.jpg" muted loop playsinline preload="metadata" width="540" height="1170" aria-label="Screen recording: PhoneDive opens WhatsApp, types hi, asks before sending, then sends it"></video>
         </div>
-        <p class="bubble">“Hey Dive, open Flipkart and search for mobile phones under 25K”<small>Real recording, sped up with the waits cut</small></p>
+        <p class="bubble">“Hey Dive, open WhatsApp, send hi to Annayya”<small>Real recording, sped up with the waits cut</small></p>
       </div>
+    </div>
+  </div>
+</section>
+
+<section id="new">
+  <div class="in two">
+    <div>
+      <h2>What’s new in 2.0</h2>
+      <p class="voice" lang="te-Latn">“Chala mandhi naaku DM chesaru, anna app work kani slow ga vundhi ani. So nenu anduke ee version build chesanu.”</p>
+      <dl class="fast">
+        <div><dd>1.3 s</dd><dt>Open YouTube</dt></div>
+        <div><dd>1.5 s</dd><dt>Set an alarm</dt></div>
+        <div><dd>2.0 s</dd><dt>Take a screenshot</dt></div>
+      </dl>
+      <p class="fine">Timed on my phone, from the end of the command. Bigger tasks use the AI for each step, so they take longer.</p>
+    </div>
+    <div>
+      <ul>
+        <li><b>Simple commands start at once.</b> Opening apps, alarms, screenshots, torch and volume don’t wait for the AI.</li>
+        <li><b>WhatsApp messages really get sent.</b> It types your words, asks you, then presses Send.</li>
+        <li><b>It hears the whole command.</b> It waits until you finish speaking.</li>
+        <li><b>Telugu and Teglish work too.</b> Pick your language under the task box.</li>
+        <li><b>Notes by voice.</b> Say “open notepad and type what I say”.</li>
+      </ul>
+      <div class="note"><p><b>Already have PhoneDive?</b> Download the new APK and install it over the old app. Your API key stays saved. If your phone refuses the update, uninstall the old app first and follow the steps again.</p></div>
     </div>
   </div>
 </section>
@@ -252,7 +290,7 @@ dialog p{padding:14px 6px;text-align:center;font-size:18px}
         <p class="n">Step 1</p>
         <h2>Pause Play Protect and install the app</h2>
         <p>Download the APK first, but don’t open it yet.</p>
-        <a class="btn" href="https://github.com/vishnuvarre0909-lang/PhoneDive/releases/latest/download/PhoneDive.apk"><svg width="24" height="24" aria-hidden="true"><use href="#down"/></svg>Download the APK</a>
+        <a class="btn" href="https://github.com/vishnuvarre0909-lang/PhoneDive/releases/download/build-17/PhoneDive.apk"><svg width="24" height="24" aria-hidden="true"><use href="#down"/></svg>Download the APK</a>
         <p class="voice" lang="te-Latn">“First nenu ichina APK ni meru install cheyyali. Install chese mundhu, Play Store lo Play Protect ane option ni meru pause chesukovali.”</p>
       </div>
       <div class="note">
@@ -400,7 +438,7 @@ dialog p{padding:14px 6px;text-align:center;font-size:18px}
           <p><b>In PhoneDive, tap Add key.</b> It opens the AI settings part of the app.</p>
         </li>
         <li>
-          <button class="shot" type="button" aria-label="Enlarge picture: Paste your key into the “API key” box."><img src="shots/d4.jpg" width="720" height="987" loading="lazy" alt="Phone screenshot: Paste your key into the “API key” box."><i style="left:3.7%;top:50.54%;width:92.59%;height:8.51%"></i></button>
+          <button class="shot" type="button" aria-label="Enlarge picture: Paste your key into the “API key” box."><img src="shots/e2.jpg" width="720" height="987" loading="lazy" alt="Phone screenshot: Paste your key into the “API key” box."><i style="left:3.7%;top:34.6%;width:92.59%;height:9.7%"></i></button>
           <p><b>Paste your key into the “API key” box.</b> It shows as dots, so nobody can read it.</p>
         </li>
       </ol>
@@ -414,23 +452,19 @@ dialog p{padding:14px 6px;text-align:center;font-size:18px}
     <div class="head">
       <div>
         <p class="n">Step 5</p>
-        <h2>Paste the server link and model name, then save</h2>
-        <p>Copy these two values from here. They go into the boxes just below your API key.</p>
-        <p class="voice" lang="te-Latn">“Ah model link and server name ee app lo paste chesi save chesukondi. That’s it, your PhoneDive is ready to go.”</p>
+        <h2>Check the server and model, then save</h2>
+        <p>The new version fills in both boxes for you. Check that they match these two values. If one is different, copy it from here and paste it in.</p>
       </div>
       <div class="vals">
         <div class="val"><span>Server</span><code id="v-server">https://generativelanguage.googleapis.com/v1beta/openai</code><button type="button" data-copy="v-server">Copy</button></div>
         <div class="val"><span>Model</span><code id="v-model">gemini-3.5-flash-lite</code><button type="button" data-copy="v-model">Copy</button></div>
+        <div class="note"><p><b>Want faster WhatsApp messages?</b> In PhoneDive, tap Allow next to “Faster WhatsApp messages (optional)”. It lets the app open the right chat at once. Your contact list stays on your phone.</p></div>
       </div>
     </div>
       <ol class="shots" tabindex="0" aria-label="Step 5 pictures">
         <li>
-          <button class="shot" type="button" aria-label="Enlarge picture: Clear the Server box and paste the server link."><img src="shots/e1.jpg" width="720" height="987" loading="lazy" alt="Phone screenshot: Clear the Server box and paste the server link."><i style="left:3.7%;top:50.41%;width:92.59%;height:9.32%"></i></button>
-          <p><b>Clear the Server box and paste the server link.</b> Delete the openrouter.ai address that is already there.</p>
-        </li>
-        <li>
-          <button class="shot" type="button" aria-label="Enlarge picture: Clear the Model box and paste the model name."><img src="shots/e2.jpg" width="720" height="987" loading="lazy" alt="Phone screenshot: Clear the Model box and paste the model name."><i style="left:3.7%;top:65.41%;width:92.59%;height:9.32%"></i></button>
-          <p><b>Clear the Model box and paste the model name.</b> No spaces before or after it.</p>
+          <button class="shot" type="button" aria-label="Enlarge picture: Look at the Server and Model boxes."><img src="shots/e2.jpg" width="720" height="987" loading="lazy" alt="Phone screenshot: Look at the Server and Model boxes."><i style="left:3.7%;top:50.41%;width:92.59%;height:9.32%"></i><i style="left:3.7%;top:65.41%;width:92.59%;height:9.32%"></i></button>
+          <p><b>Look at the Server and Model boxes.</b> The server ends in “v1beta/openai” and the model is “gemini-3.5-flash-lite”.</p>
         </li>
         <li>
           <button class="shot" type="button" aria-label="Enlarge picture: Tap Save."><img src="shots/e3.jpg" width="720" height="987" loading="lazy" alt="Phone screenshot: Tap Save."><i style="left:3.7%;top:12.57%;width:92.59%;height:10.81%"></i></button>
@@ -468,7 +502,7 @@ dialog p{padding:14px 6px;text-align:center;font-size:18px}
     </div>
     <div class="try">
       <h3>Try these first</h3>
-      <ul><li>Open Flipkart and search for mobile phones under 25K</li><li>Open YouTube and search for Telugu Ramayana</li><li>Turn on dark mode</li><li>What’s on my screen?</li></ul>
+      <ul><li>Open YouTube</li><li>Set an alarm for 11 am</li><li>Take a screenshot</li><li>Take a photo</li><li>Scroll this reel</li><li>Open Flipkart and search for mobile phones under 25K</li><li>What’s on my screen?</li></ul>
     </div>
   </div>
 </section>
@@ -504,7 +538,8 @@ dialog p{padding:14px 6px;text-align:center;font-size:18px}
       <details open><summary>The PhoneDive switch in Accessibility is grey</summary><p>Restricted settings are still blocked. Go back to <a href="#step-2">step 2</a>, turn on “Allow restricted settings”, then try <a href="#step-3">step 3</a> again.</p></details>
       <details><summary>The app won’t install</summary><p>Open Play Protect settings and check that it says “App scanning is paused”, as in <a href="#step-1">step 1</a>. Then open the APK again. If the download stopped halfway, delete the file and download it once more.</p></details>
       <details><summary>It doesn’t hear me</summary><p>Check three things in the app: the microphone is allowed, “Listen for ‘Dive’” is on, and the phone is unlocked. Say “Dive”, wait for the parachute to turn red, and only then say your task.</p></details>
-      <details><summary>It hears me, but the task doesn’t start or shows an error</summary><p>Open AI settings and check all three boxes. Paste the whole API key again, copy the server link and model name from <a href="#step-5">step 5</a>, make sure there are no extra spaces, and tap Save. The free tier also has usage limits, so wait a while if you’ve run many tasks.</p></details>
+      <details><summary>It hears me, but the task doesn’t start or shows an error</summary><p>Open AI settings and check all three boxes. Paste the whole API key again, compare the server and model with <a href="#step-5">step 5</a>, make sure there are no extra spaces, and tap Save. The free tier also has usage limits, so wait a while if you’ve run many tasks.</p></details>
+      <details><summary>It feels slow</summary><p>Install the newest version from <a href="#step-1">step 1</a>. Then open AI settings and tap “Test AI speed”. It tries the Gemini models with your key and switches to the fastest one. Slow internet also makes each step take longer.</p></details>
       <details><summary>How do I stop a task or turn PhoneDive off?</summary><p>Tap the parachute to stop a task. To hide it, turn off “Show the parachute” in the app. To turn PhoneDive off fully, switch off “Use PhoneDive” in Accessibility settings.</p></details>
       <details><summary>Does it work on iPhone?</summary><p>No. PhoneDive runs only on Android, because iPhones don’t let one app control other apps.</p></details>
     </div>
@@ -519,11 +554,11 @@ dialog p{padding:14px 6px;text-align:center;font-size:18px}
       <a class="btn" href="https://www.instagram.com/vishnuu_versee/">Follow @vishnuu_versee</a>
     </div>
     <ul>
-      <li><a href="https://github.com/vishnuvarre0909-lang/PhoneDive/releases/latest/download/PhoneDive.apk">Download PhoneDive</a></li>
+      <li><a href="https://github.com/vishnuvarre0909-lang/PhoneDive/releases/download/build-17/PhoneDive.apk">Download PhoneDive 2.0</a></li>
       <li><a href="https://github.com/vishnuvarre0909-lang/PhoneDive">PhoneDive on GitHub</a></li>
       <li><a href="#top">Back to the top</a></li>
     </ul>
-    <small>PhoneDive is made by Vishnu. Google Play, Gemini, Flipkart and other names belong to their owners, who aren’t connected with this app. Screens can look a little different on your phone.</small>
+    <small>PhoneDive is made by Vishnu. Google Play, Gemini, Flipkart and other names belong to their owners, who aren’t connected with this app. Screens can look a little different on your phone. The download is build 17, which shows as version 2.5 in your phone’s app info.</small>
   </div>
 </footer>
 
@@ -583,9 +618,9 @@ dialog p{padding:14px 6px;text-align:center;font-size:18px}
   });
   zoom.onclick = () => zoom.close();
 
-  // demo clip: the big parachute turns red when the one in the recording does
+  // demo clip: the big parachute changes colour with the one in the recording
   const demo = document.getElementById('demo'), dive = document.getElementById('dive');
-  demo.ontimeupdate = () => dive.classList.toggle('red', demo.currentTime > .8);
+  demo.ontimeupdate = () => { const t = demo.currentTime; dive.className = 'dive ' + (t < 1.1 ? '' : t < 4.4 ? 'red' : t < 6.8 ? 'busy' : 'sent'); };
   if (calm) { demo.controls = true; dive.classList.add('red'); } else demo.play().catch(() => { demo.controls = true; });
 }
 </script>
